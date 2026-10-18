@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BlueMap markers.json PC Tool & Generator</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      accent-color: #22c55e;
+      --bg: #121216;
+      --surface: #1b1b22;
+      --surface-2: #25252f;
+      --border: rgba(255, 255, 255, 0.14);
+      --text: #f4f4f5;
+      --muted: #a1a1aa;
+      --accent: #22c55e;
+      --blue: #3b82f6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 2rem;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 1000px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1.5rem;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.9rem;
+    }
+    h1 { margin: 0 0 0.25rem 0; font-size: 1.35rem; }
+    h2 { margin: 0; font-size: 0.95rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+    .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0.5rem; }
+    label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 0.25rem; font-weight: 600; }
+    input[type="text"], input[type="number"], select, textarea {
+      width: 100%;
+      padding: 0.5rem 0.65rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font: inherit;
+      font-size: 0.9rem;
+    }
+    button {
+      padding: 0.55rem 0.9rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--accent);
+      color: #052e16;
+      border-color: #16a34a;
+      font-weight: 800;
+    }
+    pre {
+      margin: 0;
+      padding: 0.85rem;
+      border-radius: 8px;
+      background: #09090c;
+      border: 1px solid var(--border);
+      color: #a7f3d0;
+      font-size: 0.8rem;
+      overflow: auto;
+      max-height: 440px;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <div style="max-width:1000px;margin:0 auto 1.25rem auto;">
+    <h1>⬡ BlueMap Marker Studio — Standalone PC Tool</h1>
+    <p style="margin:0;color:var(--muted);font-size:0.9rem;">
+      Build or append POIs, Shapes, Extrudes, and Lines for BlueMap's <code>markers.json</code>, or push directly to your server.
+    </p>
+  </div>
+
+  <div class="container">
+    <div class="card">
+      <h2>1. Marker Set & Variables</h2>
+      <div class="grid-2">
+        <div>
+          <label for="type">Marker Type</label>
+          <select id="type">
+            <option value="shape">Shape (2D Polygon)</option>
+            <option value="extrude">Extrude (3D Prism)</option>
+            <option value="poi">POI (Icon Marker)</option>
+            <option value="line">Line (3D Path)</option>
+          </select>
+        </div>
+        <div>
+          <label for="setId">Set ID (1=POI/SPAWN, 2=Shapes/Bases)</label>
+          <input id="setId" type="text" value="2">
+        </div>
+      </div>
+      <div class="grid-3">
+        <div>
+          <label for="setLabel">Set Label</label>
+          <input id="setLabel" type="text" value="Bases">
+        </div>
+        <div>
+          <label for="markerId">Marker ID</label>
+          <input id="markerId" type="text" value="1">
+        </div>
+        <div>
+          <label for="label">Marker Label</label>
+          <input id="label" type="text" value="Base">
+        </div>
+      </div>
+      <div class="grid-2">
+        <div>
+          <label for="shapeY">Shape Y / Height</label>
+          <input id="shapeY" type="number" value="67">
+        </div>
+        <div>
+          <label for="icon">POI Icon (if POI)</label>
+          <input id="icon" type="text" value="spawn.png">
+        </div>
+      </div>
+
+      <h2>2. Add Coordinates (X, Y, Z)</h2>
+      <div class="grid-3">
+        <input id="ptX" type="number" step="0.5" value="1100.5" placeholder="X">
+        <input id="ptY" type="number" step="1" value="67" placeholder="Y">
+        <input id="ptZ" type="number" step="0.5" value="-10.5" placeholder="Z">
+      </div>
+      <div style="display:flex;gap:0.5rem;">
+        <button type="button" id="addPtBtn" class="primary" style="flex:1;">＋ Add Position</button>
+        <button type="button" id="clearPtsBtn">Clear</button>
+      </div>
+      <div id="ptsList" style="font-size:0.85rem;color:var(--muted);"></div>
+    </div>
+
+    <div class="card">
+      <h2>3. Base markers.json (Preloaded with your SPAWN POI)</h2>
+      <textarea id="baseJson" rows="4">{"1":{"label":"SPAWN","toggleable":true,"defaultHidden":false,"sorting":0,"markers":{"1":{"classes":[],"detail":"SPAWN","icon":"spawn.png","anchor":{"x":16,"y":16},"minDistance":0.0,"maxDistance":1.0E7,"type":"poi","label":"SPAWN","position":{"x":1116.55,"y":67.05,"z":1.15},"sorting":0,"listed":true}}},"2":{"label":"Bases","toggleable":true,"defaultHidden":false,"sorting":0,"markers":{}}}</textarea>
+
+      <h2>4. Resulting Appended markers.json</h2>
+      <pre id="outputPre"></pre>
+      <div style="display:flex;gap:0.5rem;">
+        <button type="button" id="copyBtn" class="primary" style="flex:1;">📋 Copy JSON</button>
+        <button type="button" id="downloadBtn" style="flex:1;">⬇ Download markers.json</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const pts = [
+      { x: 1100.5, y: 67, z: -10.5 },
+      { x: 1120.5, y: 67, z: -10.5 },
+      { x: 1120.5, y: 67, z: 10.5 },
+      { x: 1100.5, y: 67, z: 10.5 }
+    ];
+
+    function update() {
+      const type = document.getElementById("type").value;
+      const setId = document.getElementById("setId").value.trim() || "2";
+      const setLabel = document.getElementById("setLabel").value.trim() || setId;
+      const markerId = document.getElementById("markerId").value.trim() || "1";
+      const label = document.getElementById("label").value.trim() || "Marker";
+      const shapeY = Number(document.getElementById("shapeY").value) || 67;
+      const icon = document.getElementById("icon").value.trim() || "spawn.png";
+
+      document.getElementById("ptsList").textContent = pts.map((p, i) => `#${i + 1}: (${p.x}, ${p.y}, ${p.z})`).join(" | ");
+
+      let base = {};
+      try { base = JSON.parse(document.getElementById("baseJson").value); } catch (_) {}
+
+      if (!base[setId]) {
+        base[setId] = { label: setLabel, toggleable: true, defaultHidden: false, sorting: 0, markers: {} };
+      } else {
+        base[setId].label = setLabel;
+      }
+      if (!base[setId].markers) base[setId].markers = {};
+
+      if (type === "poi") {
+        const p = pts[0] || { x: 1116.55, y: 67.05, z: 1.15 };
+        base[setId].markers[markerId] = {
+          classes: [], detail: label, icon, anchor: { x: 16, y: 16 },
+          minDistance: 0.0, maxDistance: 10000000.0, type: "poi",
+          label, position: { x: p.x, y: p.y, z: p.z }, sorting: 0, listed: true
+        };
+      } else {
+        base[setId].markers[markerId] = {
+          detail: label, depthTest: false, lineWidth: 2,
+          lineColor: { r: 59, g: 130, b: 246, a: 1.0 },
+          fillColor: { r: 59, g: 130, b: 246, a: 0.35 },
+          holes: [], shapeY,
+          shape: pts.map(p => ({ x: p.x, z: p.z })),
+          minDistance: 0.0, maxDistance: 10000000.0, type: "shape",
+          label, position: { x: pts[0]?.x || 0, y: shapeY, z: pts[0]?.z || 0 },
+          sorting: 0, listed: true
+        };
+      }
+
+      document.getElementById("outputPre").textContent = JSON.stringify(base, null, 2);
+    }
+
+    document.getElementById("type").addEventListener("change", e => {
+      if (e.target.value === "poi") {
+        document.getElementById("setId").value = "1";
+        document.getElementById("setLabel").value = "SPAWN";
+        document.getElementById("markerId").value = "2";
+        document.getElementById("label").value = "SPAWN";
+      } else {
+        document.getElementById("setId").value = "2";
+        document.getElementById("setLabel").value = "Bases";
+        document.getElementById("markerId").value = "1";
+        document.getElementById("label").value = "Base";
+      }
+      update();
+    });
+
+    for (const id of ["setId", "setLabel", "markerId", "label", "shapeY", "icon", "baseJson"]) {
+      document.getElementById(id).addEventListener("input", update);
+    }
+
+    document.getElementById("addPtBtn").addEventListener("click", () => {
+      pts.push({
+        x: Number(document.getElementById("ptX").value) || 0,
+        y: Number(document.getElementById("ptY").value) || 67,
+        z: Number(document.getElementById("ptZ").value) || 0
+      });
+      update();
+    });
+
+    document.getElementById("clearPtsBtn").addEventListener("click", () => {
+      pts.length = 0;
+      update();
+    });
+
+    document.getElementById("copyBtn").addEventListener("click", () => {
+      navigator.clipboard.writeText(document.getElementById("outputPre").textContent);
+    });
+
+    document.getElementById("downloadBtn").addEventListener("click", () => {
+      const blob = new Blob([document.getElementById("outputPre").textContent], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "markers.json";
+      a.click();
+    });
+
+    update();
+  </script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+name: BlueMapWebMarkers
+version: '1.0.0'
+main: cc.sebay.bmwebmarkers.BlueMapWebMarkersPlugin
+api-version: '1.21'
+folia-supported: true
+depend:
+  - BlueMap
+softdepend:
+  - BMMarker
+authors:
+  - sebay
+description: Interactive in-browser marker creator (Shapes, Extrudes, POIs, Lines) directly inside BlueMap WebApp.
+commands:
+  bmwebmarkers:
+    description: Manage BlueMapWebMarkers plugin and web markers
+    aliases: [bmwm, bmwebeditor, bmmweb]
+    permission: bmwebmarkers.admin
+permissions:
+  bmwebmarkers.admin:
+    description: Allows managing BlueMapWebMarkers from in-game or console
+    default: op

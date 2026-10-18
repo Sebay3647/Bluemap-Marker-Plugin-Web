@@ -1,0 +1,29 @@
+# ==========================================
+# BlueMapWebMarkers Configuration
+# ==========================================
+
+# Default map ID if none is specified in API requests
+default-map: "world"
+
+# Default Marker Set IDs and Labels for different marker types
+default-sets:
+  poi:
+    id: "1"
+    label: "SPAWN"
+  shape:
+    id: "2"
+    label: "Bases"
+  extrude:
+    id: "2"
+    label: "Bases"
+  line:
+    id: "2"
+    label: "Bases"
+
+# Protect existing markers from accidental deletion via the web UI
+# Format: "<mapId>:<setId>:<markerId>"
+protected-markers:
+  - "world:1:1"
+
+# Optional edit passphrase (leave empty "" to allow editing without a passphrase)
+edit-token: ""
