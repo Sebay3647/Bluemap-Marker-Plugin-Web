@@ -59,6 +59,7 @@ public class BMWebMarkersCommand implements CommandExecutor, TabCompleter {
             case "reload", "sync" -> {
                 plugin.reloadConfig();
                 plugin.ensureAdminToken();
+                plugin.getStorageManager().reloadConfigValues();
                 plugin.getStorageManager().syncWithBlueMap(api);
                 plugin.getHttpInjector().attach(api);
                 sender.sendMessage(Component.text("[BMWebMarkers] Reloaded config, synced marker sets, and re-attached web assets.", NamedTextColor.GREEN));

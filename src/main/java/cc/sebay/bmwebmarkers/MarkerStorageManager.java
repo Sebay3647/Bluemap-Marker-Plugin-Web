@@ -35,6 +35,7 @@ public class MarkerStorageManager {
     private final BlueMapWebMarkersPlugin plugin;
     private final File markersDir;
     private final Map<String, Map<String, MarkerSet>> cachedMapSets = new ConcurrentHashMap<>();
+    private final Set<String> protectedMarkers = Collections.newSetFromMap(new ConcurrentHashMap<>());
 
     public MarkerStorageManager(BlueMapWebMarkersPlugin plugin) {
         this.plugin = plugin;
@@ -42,15 +43,22 @@ public class MarkerStorageManager {
         if (!this.markersDir.exists()) {
             this.markersDir.mkdirs();
         }
+        reloadConfigValues();
+    }
+
+    public void reloadConfigValues() {
+        protectedMarkers.clear();
+        for (String item : plugin.getConfig().getStringList("protected-markers")) {
+            if (item != null && !item.isBlank()) {
+                protectedMarkers.add(item.trim().toLowerCase());
+            }
+        }
     }
 
     public boolean isProtected(String mapId, String setId, String markerId) {
-        List<String> protectedList = plugin.getConfig().getStringList("protected-markers");
-        String key = mapId + ":" + setId + ":" + markerId;
-        for (String item : protectedList) {
-            if (item != null && item.equalsIgnoreCase(key)) {
-                return true;
-            }
+        String key = (mapId + ":" + setId + ":" + markerId).toLowerCase();
+        if (protectedMarkers.contains(key)) {
+            return true;
         }
         // Always protect world:1:1 (SPAWN example POI) by default
         return "world".equalsIgnoreCase(mapId) && "1".equals(setId) && "1".equals(markerId);
@@ -65,7 +73,7 @@ public class MarkerStorageManager {
         for (BlueMapMap map : api.getMaps()) {
             String mapId = map.getId();
             Map<String, MarkerSet> liveSets = map.getMarkerSets();
-            Map<String, MarkerSet> storedSets = loadStoredSets(mapId);
+            Map<String, MarkerSet> storedSets = cachedMapSets.computeIfAbsent(mapId, this::loadStoredSets);
 
             boolean storedChanged = false;
             boolean liveChanged = false;
