@@ -41,7 +41,7 @@ Say goodbye to awkward in-game commands and guessing coordinates: create **Shape
 
 ### 1. Installation
 1. Ensure your server is running **Paper / Purpur / Folia 1.21+** with **BlueMap 5.x** installed.
-2. Build `BlueMapWebMarkers-1.1.0.jar` from source or download it from your fork's Releases page.
+2. Build `BlueMapWebMarkers-1.1.1.jar` from source or download it from your fork's Releases page.
 3. Place the JAR in your server's `plugins/` directory, replacing the previous BlueMapWebMarkers JAR if installed.
 4. Restart your server.
 
@@ -65,12 +65,12 @@ You can view or change your token anytime from the console or in-game (requires 
 ### 3. Creating Markers in the Web Viewer
 
 1. As an admin, open `https://your-map-domain.com/admin` and sign in with the console token.
-2. Share `https://your-map-domain.com/users` with players. Add them with the Minecraft server's `/whitelist add <name>` command. Players select **Use Minecraft name** and sign in with a name on that list. Anyone who knows a whitelisted name can use it to sign in.
+2. Share `https://your-map-domain.com/users` with players. Add them with the Minecraft server's `/whitelist add <name>` command. The page opens with Minecraft-name sign-in selected. Anyone who knows a whitelisted name can use it to sign in.
 3. Choose **Shape**, **Extrude**, **POI**, or **Line**, pick points on the map, and enter a name. The **Set ID** dropdown defaults to `1 – POI` for points and `2 – Bases` for the other types.
 4. Choose **Create claim**. Multiple overlapping claims are allowed. Each player has a random default color for new claims and can change the color of each claim.
 5. In **My claims**, players can edit or delete their own claims. Admins can manage all claims in **Saved markers** and export the saved markers as JSON.
 
-Claim popups show `Name`, `User`, and `Created`. The plugin sets the owner and server time, including the UTC offset, and refreshes the time each time the claim is saved. The claim ID stays the same when edited.
+Marker names and other editable marker text are limited to 128 characters. Claim popups show `Name`, `User`, and `Created`. The plugin sets the owner and displays the server time as `04.12.2026 14:05:09 (UTC+01:00)`. It refreshes the time each time the claim is saved. The claim ID stays the same when edited.
 
 The editor uses BlueMap's integrated web server. If you have a reverse proxy, route `/admin`, `/users`, and `/api/bm-editor/` to that server and forward the `Authorization`, `X-BM-Token`, and `X-BM-Payload` request headers.
 
@@ -85,6 +85,10 @@ The editor uses BlueMap's integrated web server. If you have a reverse proxy, ro
 
 # Default map ID if none is specified in API requests
 default-map: "world"
+
+# Maximum horizontal area enclosed by a Shape or Extrude, in square blocks.
+# Use a positive integer. A 1000 by 1000 block square has an area of 1000000.
+max-region-area: 1000000
 
 # Default Marker Set IDs and Labels for different marker types
 default-sets:
@@ -147,7 +151,7 @@ cd Bluemap-Marker-Plugin-Web
 
 The compiled plugin jar will be generated at:
 ```text
-build/libs/BlueMapWebMarkers-1.1.0.jar
+build/libs/BlueMapWebMarkers-1.1.1.jar
 ```
 
 ---

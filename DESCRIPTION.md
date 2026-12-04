@@ -19,7 +19,7 @@ Follow these steps to install the plugin and start creating markers directly on 
 ### Installation
 
 1. Ensure your server is running Paper, Purpur, or Folia 1.21+ with BlueMap 5.x installed.
-2. Place `BlueMapWebMarkers-1.1.0.jar` in your server's `plugins/` directory, replacing the previous BlueMapWebMarkers JAR if installed.
+2. Place `BlueMapWebMarkers-1.1.1.jar` in your server's `plugins/` directory, replacing the previous BlueMapWebMarkers JAR if installed.
 3. Restart your server.
 
 ### Admin Token
@@ -37,7 +37,7 @@ You can view or manage this token anytime from the server console:
 ### Web Usage
 
 1. Go to `https://your-map-domain.com/admin` and sign in with the admin token.
-2. Share `https://your-map-domain.com/users` with whitelisted players. They can select **Use Minecraft name** and sign in with their Minecraft name.
+2. Share `https://your-map-domain.com/users` with whitelisted players. The page opens with Minecraft-name sign-in selected.
 3. Left-click any block on the 3D map.
 4. Click "+ Add Marker" in the coordinate popup.
 5. Select your marker type, click additional blocks to shape your area, customize labels and colors, and click Save.

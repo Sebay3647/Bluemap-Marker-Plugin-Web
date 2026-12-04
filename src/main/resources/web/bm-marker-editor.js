@@ -9,12 +9,14 @@
   const PREVIEW_SET_ID = "bm-editor-preview-set";
   const TOKEN_STORAGE_KEY = "bm_editor_admin_token";
   const SESSION_STORAGE_KEY = "bm_editor_player_session";
+  const MAX_TEXT_LENGTH = 128;
 
   const url = new URL(window.location.href);
   const usersPage = window.__BM_EDITOR_MODE === "users" || /^\/users(?:\/|$)/.test(url.pathname);
   const adminPage = window.__BM_EDITOR_MODE === "admin" || /^\/admin(?:\/|$)/.test(url.pathname)
     || url.searchParams.has("admin") || url.searchParams.has("token");
   if (!usersPage && !adminPage) return;
+  const defaultLoginMode = usersPage ? "guest" : "admin";
 
   const urlToken = url.searchParams.get("token")?.trim() || "";
   if (url.searchParams.has("token")) {
@@ -72,7 +74,7 @@
     username: "",
     defaultColor: "#3b82f6",
     loginName: "",
-    loginMode: "admin",
+    loginMode: defaultLoginMode,
     loginError: "",
     signingIn: false,
     // Server data
@@ -587,7 +589,7 @@
     state.editToken = "";
     state.session = "";
     state.defaultColor = "#3b82f6";
-    state.loginMode = "admin";
+    state.loginMode = defaultLoginMode;
     state.loginError = message;
     state.existingMarkers = {};
     state.exportMarkers = {};
@@ -935,7 +937,7 @@
           <input id="bm-ed-sign-in-input"
             type="${guest ? "text" : "password"}"
             value="${escapeHtml(guest ? state.loginName : state.editToken)}"
-            autocomplete="${guest ? "username" : "off"}" spellcheck="false" required>
+            autocomplete="${guest ? "username" : "off"}" ${guest ? 'maxlength="16"' : ""} spellcheck="false" required>
         </div>
         ${state.loginError ? `<p class="bm-ed-login-error" role="alert">${escapeHtml(state.loginError)}</p>` : ""}
         <div class="bm-ed-btn-row">
@@ -1021,7 +1023,7 @@
           <div class="bm-ed-section-title"><span>POI Icon & Anchor</span></div>
           <div class="bm-ed-field">
             <label for="bm-ed-icon-input">Icon Path / URL</label>
-            <input id="bm-ed-icon-input" type="text" value="${escapeHtml(state.icon)}" placeholder="spawn.png">
+            <input id="bm-ed-icon-input" type="text" maxlength="${MAX_TEXT_LENGTH}" value="${escapeHtml(state.icon)}" placeholder="spawn.png">
           </div>
           <div class="bm-ed-icon-chips">${iconChips}</div>
           <div class="bm-ed-grid-2">
@@ -1196,15 +1198,15 @@
           </div>
           ${admin ? `<div class="bm-ed-field">
               <label for="bm-ed-set-label">Set Label</label>
-              <input id="bm-ed-set-label" type="text" value="${escapeHtml(state.setLabel)}">
+              <input id="bm-ed-set-label" type="text" maxlength="${MAX_TEXT_LENGTH}" value="${escapeHtml(state.setLabel)}">
             </div>` : ""}
             <div class="bm-ed-field">
               <label for="bm-ed-marker-label">Name</label>
-              <input id="bm-ed-marker-label" type="text" value="${escapeHtml(state.label)}" placeholder="e.g. SPAWN or Base" required>
+              <input id="bm-ed-marker-label" type="text" maxlength="${MAX_TEXT_LENGTH}" value="${escapeHtml(state.label)}" placeholder="e.g. SPAWN or Base" required>
             </div>
           ${admin && state.editing && state.editing.revision == null ? `<div class="bm-ed-field">
             <label for="bm-ed-marker-detail">Detail / Popup Description (optional)</label>
-            <input id="bm-ed-marker-detail" type="text" value="${escapeHtml(state.detail)}" placeholder="Defaults to Marker Label">
+            <input id="bm-ed-marker-detail" type="text" maxlength="${MAX_TEXT_LENGTH}" value="${escapeHtml(state.detail)}" placeholder="Defaults to Marker Label">
           </div>` : ""}
         </div>
 

@@ -1,6 +1,7 @@
 package cc.sebay.bmwebmarkers;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -13,13 +14,18 @@ import de.bluecolored.bluemap.api.markers.ExtrudeMarker;
 import de.bluecolored.bluemap.api.markers.LineMarker;
 import de.bluecolored.bluemap.api.markers.Marker;
 import de.bluecolored.bluemap.api.markers.MarkerSet;
+import de.bluecolored.bluemap.api.markers.POIMarker;
 import de.bluecolored.bluemap.api.markers.ShapeMarker;
+import de.bluecolored.bluemap.api.math.Shape;
 import de.bluecolored.bluemap.common.api.BlueMapAPIImpl;
 import de.bluecolored.bluemap.common.plugin.Plugin;
 import de.bluecolored.bluemap.common.web.MapRequestHandler;
 import de.bluecolored.bluemap.common.web.RoutingRequestHandler;
 import de.bluecolored.bluemap.common.web.http.HttpStatusCode;
 
+import java.awt.geom.Area;
+import java.awt.geom.Path2D;
+import java.awt.geom.PathIterator;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -30,6 +36,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -51,12 +58,17 @@ public class MarkerStorageManager {
     private static final Set<String> CLAIM_TYPES = Set.of("poi", "shape", "extrude", "line");
     private static final DateTimeFormatter SERVER_TIME = DateTimeFormatter
             .ofPattern("uuuu-MM-dd HH:mm:ss.SSS xxx", Locale.ROOT);
+    private static final DateTimeFormatter DISPLAY_TIME = DateTimeFormatter
+            .ofPattern("dd.MM.uuuu HH:mm:ss '(UTC'xxx')'", Locale.ROOT);
+    private static final long DEFAULT_MAX_REGION_AREA = 1_000_000;
+    private static final int MAX_TEXT_LENGTH = 128;
     private static final String DEFAULT_COLOR = "#3b82f6";
 
     private final BlueMapWebMarkersPlugin plugin;
     private final Path markersDir;
     private final Map<String, MapState> cachedMaps = new HashMap<>();
     private volatile Set<String> protectedMarkers = Set.of();
+    private volatile long maxRegionArea;
 
     public MarkerStorageManager(BlueMapWebMarkersPlugin plugin) {
         this.plugin = plugin;
@@ -71,6 +83,8 @@ public class MarkerStorageManager {
             if (item != null && !item.isBlank()) markers.add(item.trim().toLowerCase(Locale.ROOT));
         }
         protectedMarkers = Set.copyOf(markers);
+        long configuredArea = plugin.getConfig().getLong("max-region-area", DEFAULT_MAX_REGION_AREA);
+        maxRegionArea = configuredArea > 0 ? configuredArea : DEFAULT_MAX_REGION_AREA;
     }
 
     public boolean isProtected(String mapId, String setId, String markerId) {
@@ -169,7 +183,7 @@ public class MarkerStorageManager {
 
         UUID owner = previous == null ? actor.playerId() : previous.owner();
         String username = previous == null || !actor.admin() ? actor.username() : previous.username();
-        String name = requiredName(input);
+        String name = requiredName(input, previous);
         String chosenColor = color == null
                 ? (previous == null ? Objects.requireNonNullElse(actor.defaultColor(), DEFAULT_COLOR) : previous.color())
                 : color;
@@ -180,6 +194,9 @@ public class MarkerStorageManager {
                 time, name, chosenColor, previous == null ? requestId : previous.requestId(), false);
 
         Marker marker = buildClaimMarker(input, claim, !actor.admin());
+        Marker previousMarker = previous == null ? null : state.sets().get(previous.setId()).getMarkers().get(markerId);
+        validateRegionArea(marker, previousMarker, input);
+        validateIconLength(marker, previousMarker);
         MapState updated = state.copy();
         if (previous != null && !previous.setId().equals(setId)) {
             MarkerSet oldSet = cloneSet(state.sets().get(previous.setId()));
@@ -222,6 +239,13 @@ public class MarkerStorageManager {
         }
         for (var entry : input.entrySet()) merged.add(entry.getKey(), entry.getValue());
         Marker marker = readMarker(merged);
+        validateRegionArea(marker, previous, merged);
+        validateTextLength(marker.getLabel(), previous.getLabel(), "The marker name");
+        if (marker instanceof DetailMarker detail) {
+            validateTextLength(detail.getDetail(), previous instanceof DetailMarker old ? old.getDetail() : null,
+                    "The marker description");
+        }
+        validateIconLength(marker, previous);
 
         MapState updated = state.copy();
         MarkerSet target = copyTargetSet(map, state, setId, setLabel);
@@ -306,7 +330,11 @@ public class MarkerStorageManager {
         MarkerSet original = state.sets().get(setId);
         if (original == null) original = map.getMarkerSets().get(setId);
         MarkerSet result = original == null ? MarkerSet.builder().label(defaultSetLabel(setId)).build() : cloneSet(original);
-        if (setLabel != null && !setLabel.isBlank()) result.setLabel(setLabel.trim());
+        if (setLabel != null && !setLabel.isBlank()) {
+            String label = setLabel.trim();
+            validateTextLength(label, result.getLabel(), "The marker set label");
+            result.setLabel(label);
+        }
         return result;
     }
 
@@ -329,17 +357,87 @@ public class MarkerStorageManager {
         return sets.values().stream().anyMatch(set -> set.getMarkers().containsKey(markerId));
     }
 
-    private static String requiredName(JsonObject marker) {
+    private static String requiredName(JsonObject marker, Claim previous) {
         JsonElement element = marker.get("label");
         if (element == null || !element.isJsonPrimitive() || !element.getAsJsonPrimitive().isString()) {
             throw new IllegalArgumentException("A plot name is required.");
         }
         String name = element.getAsString().trim();
+        validateTextLength(name, previous == null ? null : previous.name(), "The plot name");
         if (name.isBlank() || name.codePoints().anyMatch(cp -> Character.isISOControl(cp)
                 || Character.getType(cp) == Character.LINE_SEPARATOR || Character.getType(cp) == Character.PARAGRAPH_SEPARATOR)) {
             throw new IllegalArgumentException("Enter a plot name on a single line.");
         }
         return name;
+    }
+
+    private static void validateTextLength(String text, String previous, String field) {
+        if (text != null && text.length() > MAX_TEXT_LENGTH && !text.equals(previous)) {
+            throw new IllegalArgumentException(field + " must be at most " + MAX_TEXT_LENGTH + " characters long.");
+        }
+    }
+
+    private static void validateIconLength(Marker marker, Marker previous) {
+        if (marker instanceof POIMarker poi) {
+            validateTextLength(poi.getIconAddress(), previous instanceof POIMarker old ? old.getIconAddress() : null,
+                    "The icon path or URL");
+        }
+    }
+
+    private void validateRegionArea(Marker marker, Marker previous, JsonObject input) {
+        Shape shape = regionShape(marker);
+        if (shape == null || shape.equals(regionShape(previous))) return;
+
+        long limit = maxRegionArea;
+        if (regionAreaExceeds(input.getAsJsonArray("shape"), limit)) {
+            throw new EditorRequestException(HttpStatusCode.BAD_REQUEST, "region_too_large",
+                    "The selected area exceeds the limit of " + limit + " square blocks.");
+        }
+    }
+
+    private static Shape regionShape(Marker marker) {
+        return switch (marker) {
+            case ShapeMarker shape -> shape.getShape();
+            case ExtrudeMarker extrude -> extrude.getShape();
+            case null, default -> null;
+        };
+    }
+
+    private static boolean regionAreaExceeds(JsonArray points, long limit) {
+        JsonObject first = points.get(0).getAsJsonObject();
+        double originX = first.get("x").getAsDouble();
+        double originZ = first.get("z").getAsDouble();
+        Path2D.Double outline = new Path2D.Double(Path2D.WIND_NON_ZERO, points.size());
+        outline.moveTo(0, 0);
+        for (int i = 1; i < points.size(); i++) {
+            JsonObject point = points.get(i).getAsJsonObject();
+            outline.lineTo(point.get("x").getAsDouble() - originX, point.get("z").getAsDouble() - originZ);
+        }
+        outline.closePath();
+        var bounds = outline.getBounds2D();
+        double boundsArea = bounds.getWidth() * bounds.getHeight();
+        if (!Double.isFinite(boundsArea)) return true;
+        if (boundsArea <= limit) return false;
+
+        // Normalize crossed edges, then sum each contour relative to its starting point.
+        double twiceArea = 0;
+        double startX = 0, startZ = 0, previousX = 0, previousZ = 0;
+        double[] point = new double[2];
+        for (var contour = new Area(outline).getPathIterator(null); !contour.isDone(); contour.next()) {
+            switch (contour.currentSegment(point)) {
+                case PathIterator.SEG_MOVETO -> {
+                    startX = previousX = point[0];
+                    startZ = previousZ = point[1];
+                }
+                case PathIterator.SEG_LINETO -> {
+                    twiceArea += (previousX - startX) * (point[1] - startZ)
+                            - (point[0] - startX) * (previousZ - startZ);
+                    previousX = point[0];
+                    previousZ = point[1];
+                }
+            }
+        }
+        return !Double.isFinite(twiceArea) || Math.abs(twiceArea) / 2 > limit;
     }
 
     private static Marker buildClaimMarker(JsonObject input, Claim claim, boolean guest) {
@@ -367,11 +465,21 @@ public class MarkerStorageManager {
         }
 
         marker.addProperty("label", claim.name());
-        marker.addProperty("detail", "Name: &quot;" + escapeHtml(claim.name()) + "&quot;<br>User: "
-                + escapeHtml(claim.username()) + "<br>Created: " + escapeHtml(claim.created()));
+        marker.addProperty("detail", claimDetail(claim));
         Marker result = readMarker(marker);
         if (!(result instanceof DetailMarker)) throw new IllegalArgumentException("Unsupported marker type.");
         return result;
+    }
+
+    private static String claimDetail(Claim claim) {
+        String created = claim.created();
+        try {
+            created = OffsetDateTime.parse(created, SERVER_TIME).format(DISPLAY_TIME);
+        } catch (DateTimeParseException ignored) {
+            // Keep the original value if it uses an unknown timestamp format.
+        }
+        return "Name: &quot;" + escapeHtml(claim.name()) + "&quot;<br>User: "
+                + escapeHtml(claim.username()) + "<br>Created: " + escapeHtml(created);
     }
 
     private static JsonObject rgba(String hex, double alpha) {
@@ -490,6 +598,13 @@ public class MarkerStorageManager {
                     if (root.get("format").getAsInt() != 1) throw new IllegalArgumentException("Unknown marker file format.");
                     state.sets().putAll(MarkerGson.INSTANCE.fromJson(root.get("sets"), MARKER_SET_MAP_TYPE));
                     state.claims().putAll(GSON.fromJson(root.get("claims"), CLAIM_MAP_TYPE));
+                    for (var entry : state.claims().entrySet()) {
+                        Claim claim = entry.getValue();
+                        MarkerSet set = state.sets().get(claim.setId());
+                        if (!claim.deleted() && set != null && set.getMarkers().get(entry.getKey()) instanceof DetailMarker marker) {
+                            marker.setDetail(claimDetail(claim));
+                        }
+                    }
                 } else {
                     state.sets().putAll(MarkerGson.INSTANCE.fromJson(root, MARKER_SET_MAP_TYPE));
                 }
