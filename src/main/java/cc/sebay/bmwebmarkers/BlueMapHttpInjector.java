@@ -3,6 +3,7 @@ package cc.sebay.bmwebmarkers;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import de.bluecolored.bluemap.api.BlueMapAPI;
 import de.bluecolored.bluemap.api.BlueMapMap;
@@ -20,7 +21,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
+import java.util.UUID;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -34,13 +38,17 @@ public class BlueMapHttpInjector {
     private static final String STYLE_REL_PATH = "assets/bm-marker-editor.css";
     private static final Pattern API_ROUTE_PATTERN = Pattern.compile("^api/bm-editor(?:/.*)?$");
     private static final Pattern ADMIN_ROUTE_PATTERN = Pattern.compile("^admin(?:/.*)?$");
+    private static final Pattern USERS_ROUTE_PATTERN = Pattern.compile("^users(?:/.*)?$");
+    private static final Pattern POI_ICON_PATTERN = Pattern.compile("^api/bm-editor/poi-icon/([0-9a-f]{6})\\.svg$");
 
     private final BlueMapWebMarkersPlugin plugin;
     private final MarkerStorageManager storageManager;
+    private final EditorAccess access;
 
     public BlueMapHttpInjector(BlueMapWebMarkersPlugin plugin, MarkerStorageManager storageManager) {
         this.plugin = plugin;
         this.storageManager = storageManager;
+        this.access = new EditorAccess(plugin);
     }
 
     public void attach(BlueMapAPI api) {
@@ -53,13 +61,14 @@ public class BlueMapHttpInjector {
             extractAsset("web/bm-marker-editor.css", webRoot.resolve(STYLE_REL_PATH));
 
             // Register via BlueMap WebApp API
-            api.getWebApp().registerScript(SCRIPT_REL_PATH);
-            api.getWebApp().registerStyle(STYLE_REL_PATH);
+            api.getWebApp().registerScript(assetUrl(SCRIPT_REL_PATH));
+            api.getWebApp().registerStyle(assetUrl(STYLE_REL_PATH));
 
-            // Also ensure settings.json, index.html, and admin/index.html reference our script & style immediately
+            // Make the same BlueMap viewer available at each editor entry point.
             patchSettingsJson(webRoot);
             patchIndexHtml(webRoot);
-            writeAdminIndexHtml(webRoot);
+            writeEditorIndexHtml(webRoot, "admin");
+            writeEditorIndexHtml(webRoot, "users");
 
             // Register HTTP routes on BlueMap's internal RoutingRequestHandler
             if (api instanceof BlueMapAPIImpl apiImpl) {
@@ -69,11 +78,13 @@ public class BlueMapHttpInjector {
                     // Remove any old routes from previous reload of our plugin
                     routing.getRoutes().removeIf(r -> {
                         String p = r.getRoutePattern().pattern();
-                        return p.equals(API_ROUTE_PATTERN.pattern()) || p.equals(ADMIN_ROUTE_PATTERN.pattern());
+                        return p.equals(API_ROUTE_PATTERN.pattern()) || p.equals(ADMIN_ROUTE_PATTERN.pattern())
+                                || p.equals(USERS_ROUTE_PATTERN.pattern());
                     });
-                    routing.register(ADMIN_ROUTE_PATTERN, "$0", req -> handleAdminPageRequest(api));
+                    routing.register(ADMIN_ROUTE_PATTERN, "$0", req -> handleEditorPageRequest(api, "admin"));
+                    routing.register(USERS_ROUTE_PATTERN, "$0", req -> handleEditorPageRequest(api, "users"));
                     routing.register(API_ROUTE_PATTERN, "$0", req -> handleHttpRequest(api, req));
-                    plugin.getLogger().info("Registered /admin and /api/bm-editor/* endpoints on BlueMap webserver.");
+                    plugin.getLogger().info("Registered /admin, /users and /api/bm-editor/* on BlueMap webserver.");
                 }
             }
         } catch (Exception e) {
@@ -95,27 +106,9 @@ public class BlueMapHttpInjector {
         try {
             String raw = Files.readString(settingsPath, StandardCharsets.UTF_8);
             JsonObject obj = JsonParser.parseString(raw).getAsJsonObject();
-            boolean modified = false;
-
-            JsonArray scripts = obj.has("scripts") && obj.get("scripts").isJsonArray()
-                    ? obj.getAsJsonArray("scripts")
-                    : new JsonArray();
-            if (!containsString(scripts, SCRIPT_REL_PATH)) {
-                scripts.add(SCRIPT_REL_PATH);
-                obj.add("scripts", scripts);
-                modified = true;
-            }
-
-            JsonArray styles = obj.has("styles") && obj.get("styles").isJsonArray()
-                    ? obj.getAsJsonArray("styles")
-                    : new JsonArray();
-            if (!containsString(styles, STYLE_REL_PATH)) {
-                styles.add(STYLE_REL_PATH);
-                obj.add("styles", styles);
-                modified = true;
-            }
-
-            if (modified) {
+            boolean scriptsChanged = updateAssetList(obj, "scripts", SCRIPT_REL_PATH);
+            boolean stylesChanged = updateAssetList(obj, "styles", STYLE_REL_PATH);
+            if (scriptsChanged || stylesChanged) {
                 Files.writeString(settingsPath, obj.toString(), StandardCharsets.UTF_8);
             }
         } catch (Exception e) {
@@ -127,11 +120,17 @@ public class BlueMapHttpInjector {
         Path indexPath = webRoot.resolve("index.html");
         if (!Files.exists(indexPath)) return;
         try {
-            String html = Files.readString(indexPath, StandardCharsets.UTF_8);
-            if (!html.contains("bm-marker-editor.js")) {
-                String injection = "\n      <link rel=\"stylesheet\" href=\"./" + STYLE_REL_PATH + "\">\n"
-                        + "      <script type=\"module\" src=\"./" + SCRIPT_REL_PATH + "\"></script>\n    </head>";
-                html = html.replace("</head>", injection);
+            String original = Files.readString(indexPath, StandardCharsets.UTF_8);
+            String html = versionAssetReference(versionAssetReference(original, SCRIPT_REL_PATH), STYLE_REL_PATH);
+            StringBuilder injection = new StringBuilder();
+            if (!html.contains(assetUrl(STYLE_REL_PATH))) {
+                injection.append("\n      <link rel=\"stylesheet\" href=\"./").append(assetUrl(STYLE_REL_PATH)).append("\">");
+            }
+            if (!html.contains(assetUrl(SCRIPT_REL_PATH))) {
+                injection.append("\n      <script type=\"module\" src=\"./").append(assetUrl(SCRIPT_REL_PATH)).append("\"></script>");
+            }
+            if (!injection.isEmpty()) html = html.replace("</head>", injection + "\n    </head>");
+            if (!html.equals(original)) {
                 Files.writeString(indexPath, html, StandardCharsets.UTF_8);
             }
         } catch (Exception e) {
@@ -139,27 +138,30 @@ public class BlueMapHttpInjector {
         }
     }
 
-    private String buildAdminHtml(Path webRoot) throws IOException {
-        Path indexPath = webRoot.resolve("index.html");
-        String html = Files.readString(indexPath, StandardCharsets.UTF_8);
-        String adminHeadInjection = "<head>\n      <base href=\"/\">\n      <script>window.__BM_ADMIN_MODE = true;</script>";
-        html = html.replaceFirst("<head>", adminHeadInjection);
-        return html;
+    void clearSessions() {
+        access.clearSessions();
     }
 
-    private void writeAdminIndexHtml(Path webRoot) {
+    private String buildEditorHtml(Path webRoot, String mode) throws IOException {
+        Path indexPath = webRoot.resolve("index.html");
+        String html = Files.readString(indexPath, StandardCharsets.UTF_8);
+        return html.replaceFirst("<head>", "<head>\n      <base href=\"/\">\n"
+                + "      <script>window.__BM_EDITOR_MODE = '" + mode + "';</script>");
+    }
+
+    private void writeEditorIndexHtml(Path webRoot, String mode) {
         try {
-            Path adminDir = webRoot.resolve("admin");
-            Files.createDirectories(adminDir);
-            Files.writeString(adminDir.resolve("index.html"), buildAdminHtml(webRoot), StandardCharsets.UTF_8);
+            Path directory = webRoot.resolve(mode);
+            Files.createDirectories(directory);
+            Files.writeString(directory.resolve("index.html"), buildEditorHtml(webRoot, mode), StandardCharsets.UTF_8);
         } catch (Exception e) {
-            plugin.getLogger().warning("Could not write admin/index.html: " + e.getMessage());
+            plugin.getLogger().warning("Could not write " + mode + "/index.html: " + e.getMessage());
         }
     }
 
-    private HttpResponse handleAdminPageRequest(BlueMapAPI api) {
+    private HttpResponse handleEditorPageRequest(BlueMapAPI api, String mode) {
         try {
-            String html = buildAdminHtml(api.getWebApp().getWebRoot());
+            String html = buildEditorHtml(api.getWebApp().getWebRoot(), mode);
             HttpResponse resp = new HttpResponse(HttpStatusCode.OK);
             applyStandardHeaders(resp);
             resp.setHeader("Content-Type", "text/html; charset=UTF-8");
@@ -167,155 +169,123 @@ public class BlueMapHttpInjector {
             return resp;
         } catch (Exception e) {
             HttpResponse resp = new HttpResponse(HttpStatusCode.INTERNAL_SERVER_ERROR);
-            resp.setBody("Failed to load BlueMap admin view: " + e.getMessage());
+            resp.setBody("Failed to load the BlueMap editor.");
             return resp;
         }
     }
 
-    private boolean containsString(JsonArray arr, String target) {
-        for (JsonElement el : arr) {
-            if (el.isJsonPrimitive() && target.equals(el.getAsString())) {
-                return true;
-            }
+    private String assetUrl(String path) {
+        return path + "?v=" + plugin.getPluginMeta().getVersion();
+    }
+
+    private String versionAssetReference(String html, String path) {
+        String pattern = "(?<=[\"'])(?:\\./)?" + Pattern.quote(path) + "(?:\\?[^\"']*)?(?=[\"'])";
+        return html.replaceAll(pattern, Matcher.quoteReplacement("./" + assetUrl(path)));
+    }
+
+    private boolean updateAssetList(JsonObject settings, String key, String path) {
+        JsonArray original = settings.has(key) && settings.get(key).isJsonArray()
+                ? settings.getAsJsonArray(key) : new JsonArray();
+        JsonArray updated = new JsonArray();
+        Pattern sameAsset = Pattern.compile("^(?:\\./)?" + Pattern.quote(path) + "(?:\\?.*)?$");
+        for (JsonElement element : original) {
+            if (element.isJsonPrimitive() && sameAsset.matcher(element.getAsString()).matches()) continue;
+            updated.add(element);
         }
-        return false;
+        updated.add(assetUrl(path));
+        if (updated.equals(original)) return false;
+        settings.add(key, updated);
+        return true;
     }
 
     private HttpResponse handleHttpRequest(BlueMapAPI api, HttpRequest req) {
-        String method = req.getMethod() != null ? req.getMethod().toUpperCase() : "GET";
-        String path = req.getPath() != null ? req.getPath() : "";
-        if (path.startsWith("/")) {
-            path = path.substring(1);
+        if (!plugin.isEnabled()) {
+            return error(HttpStatusCode.SERVICE_UNAVAILABLE, "editor_unavailable", "The marker editor is unavailable.");
         }
-
-        if ("OPTIONS".equals(method)) {
-            HttpResponse resp = new HttpResponse(HttpStatusCode.NO_CONTENT);
-            applyStandardHeaders(resp);
-            return resp;
-        }
-
+        String method = req.getMethod();
+        String path = req.getPath().replaceFirst("^/", "");
         try {
-            boolean hasInlinePayload = (req.getQueryParam("payload") != null && !req.getQueryParam("payload").isBlank())
-                    || (req.getQueryParam("b64") != null && !req.getQueryParam("b64").isBlank())
-                    || req.getHeader("x-bm-payload") != null;
-
-            if (path.equals("api/bm-editor/status") && "GET".equals(method)) {
-                return handleStatus(api, req);
-            } else if (path.equals("api/bm-editor/verify")) {
-                return handleVerifyToken(req);
-            } else if (path.equals("api/bm-editor/upsert") || (path.equals("api/bm-editor/markers") && ("POST".equals(method) || hasInlinePayload))) {
-                return handleUpsertMarker(api, req);
-            } else if (path.equals("api/bm-editor/markers") && "GET".equals(method)) {
-                String mapId = req.getQueryParam("map");
-                if (mapId == null || mapId.isBlank()) {
-                    mapId = plugin.getConfig().getString("default-map", "world");
+            if ("GET".equals(method)) {
+                if (path.equals("api/bm-editor/status")) return handleStatus(api);
+                if (path.equals("api/bm-editor/session")) return success(identity(access.authenticate(req)));
+                var pin = POI_ICON_PATTERN.matcher(path);
+                if (pin.matches()) return handlePoiIcon(pin.group(1));
+                if (path.equals("api/bm-editor/claims")) {
+                    EditorAccess.Identity actor = access.authenticate(req);
+                    String mapId = requestMap(req);
+                    JsonObject result = new JsonObject();
+                    result.addProperty("mapId", mapId);
+                    result.add("sets", storageManager.listMarkers(api, actor, mapId));
+                    return success(result);
                 }
-                String markersJson = storageManager.getMarkersJson(api, mapId);
-                return jsonResponse(HttpStatusCode.OK, markersJson);
-            } else if (path.equals("api/bm-editor/delete")) {
-                return handleDeleteMarker(api, req);
-            } else {
-                JsonObject err = new JsonObject();
-                err.addProperty("ok", false);
-                err.addProperty("error", "Unknown endpoint: " + method + " /" + path);
-                return jsonResponse(HttpStatusCode.NOT_FOUND, err.toString());
+                if (path.equals("api/bm-editor/markers")) {
+                    requireAdmin(access.authenticate(req));
+                    return jsonResponse(HttpStatusCode.OK, storageManager.exportMarkers(api, requestMap(req)));
+                }
+            } else if ("POST".equals(method)) {
+                switch (path) {
+                    case "api/bm-editor/verify":
+                        if (!access.verifyAdmin(req)) {
+                            return error(HttpStatusCode.UNAUTHORIZED, "invalid_token", "Invalid admin token.");
+                        }
+                        return success(identity(access.authenticate(req)));
+                    case "api/bm-editor/login":
+                        EditorAccess.Login login = access.login(requiredString(readPayload(req), "username"));
+                        JsonObject session = identity(login.identity());
+                        session.addProperty("session", login.session());
+                        return success(session);
+                    case "api/bm-editor/logout":
+                        access.logout(req);
+                        return success(new JsonObject());
+                    case "api/bm-editor/upsert":
+                        return handleUpsertMarker(api, req);
+                    case "api/bm-editor/delete":
+                        return handleDeleteMarker(api, req);
+                    default:
+                        break;
+                }
             }
-        } catch (IllegalArgumentException e) {
-            JsonObject err = new JsonObject();
-            err.addProperty("ok", false);
-            err.addProperty("error", e.getMessage());
-            return jsonResponse(HttpStatusCode.BAD_REQUEST, err.toString());
+            return error(HttpStatusCode.NOT_FOUND, "unknown_endpoint", "Unknown editor endpoint or HTTP method.");
+        } catch (EditorRequestException e) {
+            return error(e.status, e.code, e.getMessage());
+        } catch (IllegalArgumentException | IllegalStateException | JsonParseException e) {
+            return error(HttpStatusCode.BAD_REQUEST, "invalid_request", e.getMessage());
         } catch (Exception e) {
-            plugin.getLogger().warning("API error on /" + path + ": " + e.getMessage());
-            JsonObject err = new JsonObject();
-            err.addProperty("ok", false);
-            err.addProperty("error", "Internal server error: " + e.getMessage());
-            return jsonResponse(HttpStatusCode.INTERNAL_SERVER_ERROR, err.toString());
+            plugin.getLogger().warning("Editor API error on /" + path + ": " + e);
+            return error(HttpStatusCode.INTERNAL_SERVER_ERROR, "internal_error", "Could not read or save marker data.");
         }
     }
 
-    private String extractPayloadString(HttpRequest req) {
-        String b64Param = req.getQueryParam("b64");
-        if (b64Param != null && !b64Param.isBlank()) {
-            return new String(java.util.Base64.getDecoder().decode(b64Param.trim()), StandardCharsets.UTF_8);
-        }
-        String queryPayload = req.getQueryParam("payload");
-        if (queryPayload != null && !queryPayload.isBlank()) {
-            return queryPayload;
-        }
-        var hdr = req.getHeader("x-bm-payload");
-        if (hdr != null && hdr.getValue() != null && !hdr.getValue().isBlank()) {
-            return new String(java.util.Base64.getDecoder().decode(hdr.getValue().trim()), StandardCharsets.UTF_8);
-        }
-        byte[] body = req.getBody();
-        if (body != null && body.length > 0) {
-            return new String(body, StandardCharsets.UTF_8);
-        }
-        throw new IllegalArgumentException("Empty request payload.");
-    }
-
-    private HttpResponse handleVerifyToken(HttpRequest req) {
-        String supplied = req.getQueryParam("token");
-        if (supplied == null || supplied.isBlank()) {
-            var hdr = req.getHeader("x-bm-token");
-            if (hdr != null) supplied = hdr.getValue();
-        }
-        String configuredToken = plugin.getAdminToken();
-        boolean valid = configuredToken.isBlank() || (supplied != null && configuredToken.equals(supplied.trim()));
+    private HttpResponse handleStatus(BlueMapAPI api) {
         JsonObject res = new JsonObject();
-        res.addProperty("ok", valid);
-        res.addProperty("authenticated", valid);
-        if (!valid) {
-            res.addProperty("error", "Invalid admin token. Check server console (or run: bmmweb token).");
-        }
-        return jsonResponse(HttpStatusCode.OK, res.toString());
-    }
-
-    private HttpResponse handleStatus(BlueMapAPI api, HttpRequest req) {
-        JsonObject res = new JsonObject();
-        res.addProperty("ok", true);
         res.addProperty("version", plugin.getPluginMeta().getVersion());
-        res.addProperty("defaultMap", plugin.getConfig().getString("default-map", "world"));
+        res.addProperty("defaultMap", defaultMap());
 
-        JsonArray mapsArr = new JsonArray();
+        JsonArray maps = new JsonArray();
         for (BlueMapMap map : api.getMaps()) {
-            JsonObject mObj = new JsonObject();
-            mObj.addProperty("id", map.getId());
-            mObj.addProperty("name", map.getName());
-            mapsArr.add(mObj);
+            JsonObject entry = new JsonObject();
+            entry.addProperty("id", map.getId());
+            entry.addProperty("name", map.getName());
+            maps.add(entry);
         }
-        res.add("maps", mapsArr);
+        res.add("maps", maps);
 
         JsonObject defaultSets = new JsonObject();
         for (String type : new String[]{"poi", "shape", "extrude", "line"}) {
-            JsonObject sObj = new JsonObject();
-            sObj.addProperty("id", plugin.getConfig().getString("default-sets." + type + ".id", "poi".equals(type) ? "1" : "2"));
-            sObj.addProperty("label", plugin.getConfig().getString("default-sets." + type + ".label", "poi".equals(type) ? "SPAWN" : "Bases"));
-            defaultSets.add(type, sObj);
+            boolean poi = "poi".equals(type);
+            JsonObject set = new JsonObject();
+            set.addProperty("id", plugin.getConfig().getString("default-sets." + type + ".id", poi ? "1" : "2"));
+            set.addProperty("label", plugin.getConfig().getString("default-sets." + type + ".label", poi ? "SPAWN" : "Bases"));
+            defaultSets.add(type, set);
         }
         res.add("defaultSets", defaultSets);
-
-        JsonArray protectedArr = new JsonArray();
-        for (String p : plugin.getConfig().getStringList("protected-markers")) {
-            protectedArr.add(p);
-        }
-        res.add("protectedMarkers", protectedArr);
-
-        JsonArray iconsArr = new JsonArray();
-        for (String icon : discoverIcons(api.getWebApp().getWebRoot())) {
-            iconsArr.add(icon);
-        }
-        res.add("icons", iconsArr);
-
-        String configuredToken = plugin.getAdminToken();
-        boolean tokenRequired = !configuredToken.isBlank();
-        res.addProperty("tokenRequired", tokenRequired);
-
-        String suppliedToken = req.getQueryParam("token");
-        boolean tokenValid = !tokenRequired || (suppliedToken != null && configuredToken.equals(suppliedToken.trim()));
-        res.addProperty("authenticated", tokenValid);
-
-        return jsonResponse(HttpStatusCode.OK, res.toString());
+        JsonArray protectedMarkers = new JsonArray();
+        plugin.getConfig().getStringList("protected-markers").forEach(protectedMarkers::add);
+        res.add("protectedMarkers", protectedMarkers);
+        JsonArray icons = new JsonArray();
+        discoverIcons(api.getWebApp().getWebRoot()).forEach(icons::add);
+        res.add("icons", icons);
+        return success(res);
     }
 
     private List<String> discoverIcons(Path webRoot) {
@@ -335,101 +305,144 @@ public class BlueMapHttpInjector {
     }
 
     private HttpResponse handleUpsertMarker(BlueMapAPI api, HttpRequest req) throws IOException {
-        String bodyStr = extractPayloadString(req);
-        JsonObject payload = JsonParser.parseString(bodyStr).getAsJsonObject();
-
-        checkToken(payload);
-
-        String mapId = getString(payload, "mapId", plugin.getConfig().getString("default-map", "world"));
-        String setId = getString(payload, "setId", "2");
-        String setLabel = getString(payload, "setLabel", null);
-        Boolean toggleable = payload.has("toggleable") && !payload.get("toggleable").isJsonNull()
-                ? payload.get("toggleable").getAsBoolean() : null;
-        Boolean defaultHidden = payload.has("defaultHidden") && !payload.get("defaultHidden").isJsonNull()
-                ? payload.get("defaultHidden").getAsBoolean() : null;
-        Integer sorting = payload.has("setSorting") && !payload.get("setSorting").isJsonNull()
-                ? payload.get("setSorting").getAsInt() : null;
-        String markerId = getString(payload, "markerId", null);
-        boolean allowOverwriteProtected = payload.has("allowOverwriteProtected")
-                && payload.get("allowOverwriteProtected").getAsBoolean();
-
+        EditorAccess.Identity actor = access.authenticate(req);
+        JsonObject payload = readPayload(req);
+        String mapId = requiredString(payload, "mapId");
+        String setId = requiredString(payload, "setId");
+        String markerId = optionalString(payload, "markerId");
+        String setLabel = optionalString(payload, "setLabel");
         if (!payload.has("marker") || !payload.get("marker").isJsonObject()) {
-            throw new IllegalArgumentException("Missing 'marker' object in request body.");
+            throw new IllegalArgumentException("A marker object is required.");
         }
-        JsonObject markerJson = payload.getAsJsonObject("marker");
+        JsonObject marker = payload.getAsJsonObject("marker");
+        requiredString(marker, "type");
 
-        MarkerStorageManager.UpsertResult result = storageManager.upsertMarker(
-                api, mapId, setId, setLabel, toggleable, defaultHidden, sorting, markerId, markerJson, allowOverwriteProtected
-        );
-
-        JsonObject res = new JsonObject();
-        res.addProperty("ok", true);
-        res.addProperty("mapId", result.mapId());
-        res.addProperty("setId", result.setId());
-        res.addProperty("setLabel", result.setLabel());
-        res.addProperty("markerId", result.markerId());
-        res.add("marker", JsonParser.parseString(result.singleMarkerJson()));
-        res.add("markers", JsonParser.parseString(result.fullMarkersJson()));
-
-        plugin.getLogger().info(String.format(
-                "Saved web marker [map=%s, set=%s (%s), id=%s, type=%s]",
-                result.mapId(), result.setId(), result.setLabel(), result.markerId(),
-                 getString(markerJson, "type", "unknown")
-        ));
-
-        return jsonResponse(HttpStatusCode.OK, res.toString());
+        JsonObject result;
+        if (isLegacy(payload)) {
+            requireAdmin(actor);
+            result = storageManager.saveLegacyMarker(api, mapId, setId, requiredString(payload, "markerId"), setLabel, marker);
+        } else {
+            String requestId = optionalString(payload, "requestId");
+            result = storageManager.saveClaim(api, actor, mapId, setId, markerId, revision(payload),
+                    requestId == null ? null : UUID.fromString(requestId), marker, optionalString(payload, "color"), setLabel);
+        }
+        return success(result);
     }
 
     private HttpResponse handleDeleteMarker(BlueMapAPI api, HttpRequest req) throws IOException {
-        String bodyStr = extractPayloadString(req);
-        JsonObject payload = JsonParser.parseString(bodyStr).getAsJsonObject();
-
-        checkToken(payload);
-
-        String mapId = getString(payload, "mapId", plugin.getConfig().getString("default-map", "world"));
-        String setId = getString(payload, "setId", null);
-        String markerId = getString(payload, "markerId", null);
-
-        if (setId == null || markerId == null) {
-            throw new IllegalArgumentException("Both 'setId' and 'markerId' are required.");
+        EditorAccess.Identity actor = access.authenticate(req);
+        JsonObject payload = readPayload(req);
+        String mapId = requiredString(payload, "mapId");
+        String markerId = requiredString(payload, "markerId");
+        if (isLegacy(payload)) {
+            requireAdmin(actor);
+            storageManager.deleteLegacyMarker(api, mapId, requiredString(payload, "setId"), markerId);
+        } else {
+            storageManager.deleteClaim(api, actor, mapId, markerId, revision(payload));
         }
-
-        String updatedMarkersJson = storageManager.deleteMarker(api, mapId, setId, markerId);
-
-        JsonObject res = new JsonObject();
-        res.addProperty("ok", true);
-        res.addProperty("mapId", mapId);
-        res.addProperty("setId", setId);
-        res.addProperty("markerId", markerId);
-        res.add("markers", JsonParser.parseString(updatedMarkersJson));
-
-        plugin.getLogger().info(String.format("Deleted web marker [map=%s, set=%s, id=%s]", mapId, setId, markerId));
-
-        return jsonResponse(HttpStatusCode.OK, res.toString());
+        return success(new JsonObject());
     }
 
-    private void checkToken(JsonObject payload) {
-        String configuredToken = plugin.getAdminToken();
-        if (configuredToken != null && !configuredToken.isBlank()) {
-            String supplied = getString(payload, "token", "").trim();
-            if (!configuredToken.equals(supplied)) {
-                throw new IllegalArgumentException("Invalid or missing Admin Token! Enter the token shown in the server console (or run: bmmweb token).");
-            }
+    private HttpResponse handlePoiIcon(String color) {
+        HttpResponse response = new HttpResponse(HttpStatusCode.OK);
+        response.setHeader("Content-Type", "image/svg+xml; charset=UTF-8");
+        response.setHeader("Cache-Control", "public, max-age=86400");
+        response.setBody("""
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="28" viewBox="0 0 24 28">
+                  <path fill="#%s" stroke="#fff" stroke-width="2"
+                    d="M12 1C6 1 1 5 1 11c0 6 6 12 11 16 5-4 11-10 11-16C23 5 18 1 12 1Z"/>
+                  <circle cx="12" cy="11" r="3" fill="#fff"/>
+                </svg>
+                """.formatted(color));
+        return response;
+    }
+
+    private static void requireAdmin(EditorAccess.Identity actor) {
+        if (!actor.admin()) {
+            throw new EditorRequestException(HttpStatusCode.FORBIDDEN, "admin_required", "Admin access is required.");
         }
     }
 
-    private String getString(JsonObject obj, String key, String def) {
-        if (obj != null && obj.has(key) && !obj.get(key).isJsonNull()) {
-            return obj.get(key).getAsString();
-        }
-        return def;
+    private static JsonObject identity(EditorAccess.Identity actor) {
+        JsonObject info = new JsonObject();
+        info.addProperty("role", actor.admin() ? "admin" : "guest");
+        info.addProperty("username", actor.username());
+        info.addProperty("defaultColor", actor.defaultColor());
+        return info;
     }
 
-    private HttpResponse jsonResponse(HttpStatusCode status, String json) {
+    private static JsonObject readPayload(HttpRequest req) {
+        byte[] body = req.getBody();
+        // On BlueMap 5.29 the HTTP header reader can buffer the body before it is read.
+        // The studio sends its JSON in a header with an empty POST body on that server.
+        if (body == null || body.length == 0) {
+            String encoded = EditorAccess.header(req, "X-BM-Payload");
+            if (encoded != null) body = Base64.getDecoder().decode(encoded);
+        }
+        if (body == null || body.length == 0) throw new IllegalArgumentException("A JSON request body is required.");
+        JsonElement json = JsonParser.parseString(new String(body, StandardCharsets.UTF_8));
+        if (!json.isJsonObject()) throw new IllegalArgumentException("Expected a JSON object.");
+        return json.getAsJsonObject();
+    }
+
+    private static boolean isLegacy(JsonObject payload) {
+        JsonElement legacy = payload.get("legacy");
+        return legacy != null && legacy.isJsonPrimitive() && legacy.getAsJsonPrimitive().isBoolean() && legacy.getAsBoolean();
+    }
+
+    private static Long revision(JsonObject payload) {
+        JsonElement revision = payload.get("revision");
+        if (revision == null || revision.isJsonNull()) return null;
+        if (!revision.isJsonPrimitive() || !revision.getAsJsonPrimitive().isNumber()) {
+            throw new IllegalArgumentException("The revision must be an integer.");
+        }
+        return Long.parseLong(revision.getAsString());
+    }
+
+    private static String optionalString(JsonObject payload, String key) {
+        JsonElement value = payload.get(key);
+        if (value == null || value.isJsonNull()) return null;
+        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+            throw new IllegalArgumentException("Expected a string for " + key + ".");
+        }
+        String text = value.getAsString().trim();
+        if (text.isEmpty()) throw new IllegalArgumentException("Empty " + key + ".");
+        return text;
+    }
+
+    private static String requiredString(JsonObject payload, String key) {
+        String value = optionalString(payload, key);
+        if (value == null) throw new IllegalArgumentException("Missing " + key + ".");
+        return value;
+    }
+
+    private String defaultMap() {
+        return plugin.getConfig().getString("default-map", "world");
+    }
+
+    private String requestMap(HttpRequest req) {
+        String map = req.getQueryParam("map");
+        return map == null || map.isBlank() ? defaultMap() : map;
+    }
+
+    private HttpResponse success(JsonObject json) {
+        json.addProperty("ok", true);
+        return jsonResponse(HttpStatusCode.OK, json);
+    }
+
+    private HttpResponse error(HttpStatusCode status, String code, String message) {
+        JsonObject error = new JsonObject();
+        error.addProperty("ok", false);
+        error.addProperty("code", code);
+        error.addProperty("error", message);
+        return jsonResponse(status, error);
+    }
+
+    private HttpResponse jsonResponse(HttpStatusCode status, JsonObject json) {
         HttpResponse resp = new HttpResponse(status);
         applyStandardHeaders(resp);
         resp.setHeader("Content-Type", "application/json; charset=UTF-8");
-        resp.setBody(json);
+        resp.setBody(json.toString());
         return resp;
     }
 
@@ -438,8 +451,6 @@ public class BlueMapHttpInjector {
         resp.setHeader("Cloudflare-CDN-Cache-Control", "no-store");
         resp.setHeader("CDN-Cache-Control", "no-store");
         resp.setHeader("Surrogate-Control", "no-store");
-        resp.setHeader("Access-Control-Allow-Origin", "*");
-        resp.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-        resp.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-BM-Payload, X-BM-Token");
+        resp.setHeader("Referrer-Policy", "no-referrer");
     }
 }

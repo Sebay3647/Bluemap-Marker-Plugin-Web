@@ -345,7 +345,7 @@
   background: rgba(34, 197, 94, 0.08);
 }
 
-/* Admin Console Token Bar */
+/* Sign-in and account controls */
 .bm-ed-token-bar {
   padding: 0.5rem 0.75rem;
   border-bottom: 1px solid var(--bm-ed-border);
@@ -357,6 +357,7 @@
 
 .bm-ed-token-top {
   display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: space-between;
   font-size: 0.72rem;
@@ -366,46 +367,16 @@
   user-select: none;
 }
 
-.bm-ed-token-badge {
-  padding: 0.1rem 0.45rem;
-  border-radius: 999px;
-  font-size: 0.68rem;
-  font-weight: 700;
-}
-
-.bm-ed-token-badge.verified {
-  background: rgba(34, 197, 94, 0.18);
-  color: #4ade80;
-  border: 1px solid rgba(34, 197, 94, 0.4);
-}
-
-.bm-ed-token-badge.locked {
-  background: rgba(245, 158, 11, 0.18);
-  color: #fbbf24;
-  border: 1px solid rgba(245, 158, 11, 0.4);
-}
-
-.bm-ed-token-input-row {
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
-}
-
-.bm-ed-token-input-row input {
-  flex: 1;
-  min-width: 0;
-  padding: 0.28rem 0.45rem;
-  border-radius: 5px;
-  border: 1px solid var(--bm-ed-border);
-  background: rgba(0, 0, 0, 0.35);
+.bm-ed-link {
   color: var(--bm-ed-text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.76rem;
+  align-self: center;
 }
 
-.bm-ed-token-input-row input:focus {
-  outline: none;
-  border-color: var(--bm-ed-accent);
+.bm-ed-login-error {
+  color: #fca5a5;
+  font-size: 0.76rem;
+  margin: 0.15rem 0;
 }
 
 /* Scrollable Body with accessible custom scrollbar */
@@ -420,7 +391,9 @@
   scrollbar-color: #71717a #18181b;
 }
 
-.bm-ed-body[hidden] {
+.bm-ed-body[hidden],
+.bm-ed-footer[hidden],
+.bm-ed-check-btn[hidden] {
   display: none !important;
 }
 
@@ -732,6 +705,12 @@
   display: flex;
   align-items: center;
   gap: 0.45rem;
+}
+
+.bm-ed-saved-marker small {
+  display: block;
+  color: var(--bm-ed-muted);
+  overflow-wrap: anywhere;
 }
 
 .bm-ed-submit-main {

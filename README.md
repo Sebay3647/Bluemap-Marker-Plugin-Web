@@ -23,14 +23,14 @@ Say goodbye to awkward in-game commands and guessing coordinates: create **Shape
   - Automatically draws dynamic lines connecting your clicked blocks in real-time.
   - Live color picker with opacity preview.
   - Clear, add, and re-order points with instant visual feedback.
-- 🔒 **Security & Admin Subpath**:
-  - **Clean Public View**: Regular visitors navigating to `https://your-map.com/` see only the clean map with zero editor buttons or clutter.
-  - **Hidden Admin Route**: The editor activates only on the `/admin` route (e.g. `https://your-map.com/admin`) or with a direct token parameter.
-  - **Console Admin Token**: Server console generates an admin token on startup. Saving or deleting markers requires this token, preventing unauthorized edits.
+- 🔒 **Admin and player access**
+  - Share `/users` with Minecraft players on your server whitelist. Each player can create, edit, and delete their own claims.
+  - The shared admin token opens the full editor and `markers.json` export on `/admin` or `/users`.
+  - Visitors on `/` see the rendered markers on the public map.
 - ⌨️ **Game-Safe Keyboard Input**:
   - Native BlueMap camera controls intercept `W`, `A`, `S`, `D`, and `Space`. BlueMapWebMarkers isolates all input events so you can type descriptions, base names, and coordinates without moving the camera.
 - 💾 **Non-Destructive Storage**:
-  - Merges directly with `markers.json` without overwriting existing marker sets or manual markers.
+  - Saves claims and their ownership in the plugin data folder while importing existing marker sets.
   - Live reloads BlueMap markers so all online map visitors see updates immediately.
 - 💻 **Offline PC Tool Included**:
   - Includes a standalone `pc-tool/marker-builder.html` web application to generate or append marker JSON locally without needing server access.
@@ -41,8 +41,8 @@ Say goodbye to awkward in-game commands and guessing coordinates: create **Shape
 
 ### 1. Installation
 1. Ensure your server is running **Paper / Purpur / Folia 1.21+** with **BlueMap 5.x** installed.
-2. Download the latest `BlueMapWebMarkers-1.0.0.jar` from the [Releases](https://github.com/Sebay3647/Bluemap-Marker-Plugin-Web/releases) tab (or build from source).
-3. Place `BlueMapWebMarkers-1.0.0.jar` into your server's `plugins/` directory.
+2. Build `BlueMapWebMarkers-1.1.0.jar` from source or download it from your fork's Releases page.
+3. Place the JAR in your server's `plugins/` directory, replacing the previous BlueMapWebMarkers JAR if installed.
 4. Restart your server.
 
 ### 2. Getting Your Admin Token
@@ -63,18 +63,16 @@ You can view or change your token anytime from the console or in-game (requires 
 ```
 
 ### 3. Creating Markers in the Web Viewer
-1. Open your browser and navigate to:
-   ```text
-   https://your-map-domain.com/admin
-   ```
-   *(Or with automatic token login: `https://your-map-domain.com/admin?token=YOUR_TOKEN`)*
-2. In the top **🔑 Admin Console Token** bar, enter your token and click **Verify** (saved in browser `localStorage`).
-3. Left-click any block on the 3D map.
-4. Click **+ Add Marker** in the coordinate popup.
-5. Select the marker type (**Shape**, **Extrude**, **POI**, or **Line**).
-6. Click additional blocks on the map to add perimeter points—watch the live 3D lines connect each point!
-7. Adjust the label, colors, heights (`minY` / `maxY`), and marker set ID.
-8. Click the **💾 Save Marker** button. The marker instantly updates on BlueMap for all players!
+
+1. As an admin, open `https://your-map-domain.com/admin` and sign in with the console token.
+2. Share `https://your-map-domain.com/users` with players. Add them with the Minecraft server's `/whitelist add <name>` command. Players select **Use Minecraft name** and sign in with a name on that list. Anyone who knows a whitelisted name can use it to sign in.
+3. Choose **Shape**, **Extrude**, **POI**, or **Line**, pick points on the map, and enter a name. The **Set ID** dropdown defaults to `1 – POI` for points and `2 – Bases` for the other types.
+4. Choose **Create claim**. Multiple overlapping claims are allowed. Each player has a random default color for new claims and can change the color of each claim.
+5. In **My claims**, players can edit or delete their own claims. Admins can manage all claims in **Saved markers** and export the saved markers as JSON.
+
+Claim popups show `Name`, `User`, and `Created`. The plugin sets the owner and server time, including the UTC offset, and refreshes the time each time the claim is saved. The claim ID stays the same when edited.
+
+The editor uses BlueMap's integrated web server. If you have a reverse proxy, route `/admin`, `/users`, and `/api/bm-editor/` to that server and forward the `Authorization`, `X-BM-Token`, and `X-BM-Payload` request headers.
 
 ---
 
@@ -142,14 +140,14 @@ If you prefer to generate marker JSON snippets on your local computer and paste 
 This project uses Gradle. Clone the repository and run:
 
 ```bash
-git clone https://github.com/Sebay3647/Bluemap-Marker-Plugin-Web.git
-cd BlueMap-Marker-Plugin-Web
+git clone https://github.com/SkyExit/Bluemap-Marker-Plugin-Web.git
+cd Bluemap-Marker-Plugin-Web
 ./gradlew build
 ```
 
 The compiled plugin jar will be generated at:
 ```text
-build/libs/BlueMapWebMarkers-1.0.0.jar
+build/libs/BlueMapWebMarkers-1.1.0.jar
 ```
 
 ---

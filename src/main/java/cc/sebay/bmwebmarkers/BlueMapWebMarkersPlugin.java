@@ -15,6 +15,7 @@ public class BlueMapWebMarkersPlugin extends JavaPlugin {
     private MarkerStorageManager storageManager;
     private BlueMapHttpInjector httpInjector;
     private ScheduledExecutorService syncScheduler;
+    private volatile String adminToken = "";
 
     private final Consumer<BlueMapAPI> onBlueMapEnable = api -> {
         getLogger().info("BlueMap API enabled — attaching BlueMapWebMarkers web editor & syncing markers...");
@@ -82,6 +83,9 @@ public class BlueMapWebMarkersPlugin extends JavaPlugin {
         if (this.syncScheduler != null) {
             this.syncScheduler.shutdownNow();
         }
+        if (this.httpInjector != null) {
+            this.httpInjector.clearSessions();
+        }
     }
 
     public void ensureAdminToken() {
@@ -91,6 +95,7 @@ public class BlueMapWebMarkersPlugin extends JavaPlugin {
             getConfig().set("edit-token", token);
             saveConfig();
         }
+        adminToken = token.trim();
     }
 
     public String generateRandomToken() {
@@ -104,13 +109,14 @@ public class BlueMapWebMarkersPlugin extends JavaPlugin {
     }
 
     public String getAdminToken() {
-        ensureAdminToken();
-        return getConfig().getString("edit-token", "").trim();
+        return adminToken;
     }
 
     public void setAdminToken(String newToken) {
-        getConfig().set("edit-token", newToken.trim());
+        String token = newToken.trim();
+        getConfig().set("edit-token", token);
         saveConfig();
+        adminToken = token;
         logAdminAccessInfo();
     }
 
@@ -119,6 +125,7 @@ public class BlueMapWebMarkersPlugin extends JavaPlugin {
         getLogger().info("========================================================");
         getLogger().info(" BlueMap Marker Studio — Admin Protection Active");
         getLogger().info(" Admin URL:   /admin  (e.g. https://map.sebay.cc/admin)");
+        getLogger().info(" Player URL:  /users");
         getLogger().info(" Admin Token: " + token);
         getLogger().info(" Change token anytime in console: bmmweb token <new-token>");
         getLogger().info("========================================================");

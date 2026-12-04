@@ -25,5 +25,5 @@ default-sets:
 protected-markers:
   - "world:1:1"
 
-# Optional edit passphrase (leave empty "" to allow editing without a passphrase)
+# Shared admin token. Leave empty to generate a token on startup.
 edit-token: ""

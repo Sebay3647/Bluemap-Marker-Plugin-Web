@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "cc.sebay"
-version = "1.0.1"
+version = "1.1.0"
 
 repositories {
     mavenCentral()
@@ -29,5 +29,5 @@ tasks.withType<JavaCompile> {
 }
 
 tasks.jar {
-    archiveFileName.set("BlueMapWebMarkers-1.0.1.jar")
+    archiveFileName.set("BlueMapWebMarkers-${project.version}.jar")
 }
