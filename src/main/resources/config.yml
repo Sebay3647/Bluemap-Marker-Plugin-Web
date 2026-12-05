@@ -7,7 +7,7 @@ default-map: "world"
 
 # Maximum horizontal area enclosed by a Shape or Extrude, in square blocks.
 # Use a positive integer. A 1000 by 1000 block square has an area of 1000000.
-max-region-area: 20000000
+max-region-area: 12000000
 
 # Default Marker Set IDs and Labels for different marker types
 default-sets:
