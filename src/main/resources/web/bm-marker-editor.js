@@ -8,34 +8,26 @@
 
   const PREVIEW_SET_ID = "bm-editor-preview-set";
   const TOKEN_STORAGE_KEY = "bm_editor_admin_token";
+  const SESSION_STORAGE_KEY = "bm_editor_player_session";
+  const MAX_TEXT_LENGTH = 128;
 
-  const initialParams = new URLSearchParams(window.location.search);
-  if (initialParams.has("token")) {
-    const urlToken = (initialParams.get("token") || "").trim();
-    if (urlToken) {
-      try {
-        localStorage.setItem(TOKEN_STORAGE_KEY, urlToken);
-      } catch (_) {}
-    }
+  const url = new URL(window.location.href);
+  const usersPage = window.__BM_EDITOR_MODE === "users" || /^\/users(?:\/|$)/.test(url.pathname);
+  const adminPage = window.__BM_EDITOR_MODE === "admin" || /^\/admin(?:\/|$)/.test(url.pathname)
+    || url.searchParams.has("admin") || url.searchParams.has("token");
+  if (!usersPage && !adminPage) return;
+  const defaultLoginMode = usersPage ? "guest" : "admin";
+
+  const urlToken = url.searchParams.get("token")?.trim() || "";
+  if (url.searchParams.has("token")) {
+    url.searchParams.delete("token");
+    history.replaceState(history.state, "", url);
   }
-
-  function isAdminRoute() {
-    if (window.__BM_ADMIN_MODE === true) return true;
-    const path = window.location.pathname || "";
-    if (path === "/admin" || path.startsWith("/admin/")) return true;
-    const params = new URLSearchParams(window.location.search);
-    if (params.has("admin") || params.has("token")) return true;
-    return false;
-  }
-
-  // Only activate Marker Studio on /admin (or ?admin / ?token) so regular visitors see normal BlueMap
-  if (!isAdminRoute()) {
-    return;
-  }
-
-  let savedToken = "";
+  let savedToken = urlToken;
+  let savedSession = "";
   try {
-    savedToken = localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+    if (usersPage) savedSession = sessionStorage.getItem(SESSION_STORAGE_KEY) || "";
+    if (adminPage && !savedToken) savedToken = localStorage.getItem(TOKEN_STORAGE_KEY) || "";
   } catch (_) {}
 
   const state = {
@@ -45,11 +37,13 @@
     snapCenter: true,
     type: "shape", // "shape" | "extrude" | "poi" | "line"
     mapId: "world",
+    draftMapId: null,
     setId: "2",
     setLabel: "Bases",
     setCustomEdited: false,
-    markerId: "1",
-    markerIdCustomEdited: false,
+    editing: null,
+    pendingCreate: null,
+    saving: false,
     label: "Base",
     detail: "",
     points: [], // Array of { x, y, z }
@@ -60,6 +54,7 @@
     lineColorHex: "#3b82f6",
     lineOpacity: 1.0,
     fillColorHex: "#3b82f6",
+    poiColor: "#3b82f6",
     fillOpacity: 0.35,
     lineWidth: 2,
     depthTest: false,
@@ -72,13 +67,20 @@
     listed: true,
     // JSON view mode
     jsonMode: "full", // "full" | "append" | "single"
-    // Admin token state
     editToken: savedToken,
-    tokenRequired: true,
-    tokenVerified: false,
-    showToken: false,
+    adminToken: "",
+    session: savedSession,
+    role: null,
+    username: "",
+    defaultColor: "#3b82f6",
+    loginName: "",
+    loginMode: defaultLoginMode,
+    loginError: "",
+    signingIn: false,
     // Server data
     existingMarkers: {},
+    exportMarkers: {},
+    markersMapId: null,
     availableIcons: ["spawn.png", "assets/poi.svg"],
     protectedMarkers: ["world:1:1"],
     defaultSets: {
@@ -91,6 +93,7 @@
 
   let previewMarkerSet = null;
   let previewMeshes = [];
+  let refreshSequence = 0;
 
   // Utility: hex (#rrggbb) + alpha -> { r, g, b, a }
   function hexToRgbaObj(hex, alpha) {
@@ -125,44 +128,61 @@
   function isProtectedMarker(mapId, setId, markerId) {
     const key = `${mapId}:${setId}:${markerId}`.toLowerCase();
     return state.protectedMarkers.some(p => p.toLowerCase() === key) ||
-      (mapId === "world" && String(setId) === "1" && String(markerId) === "1");
+      (key === "world:1:1");
   }
 
-  function computeNextMarkerId(setId) {
-    const setObj = state.existingMarkers?.[setId];
-    const markers = setObj?.markers || {};
-    let idx = 1;
-    while (
-      Object.prototype.hasOwnProperty.call(markers, String(idx)) ||
-      isProtectedMarker(getActiveMapId(), setId, String(idx))
-    ) {
-      idx++;
-    }
-    return String(idx);
+  function getSetLabel(setId) {
+    const savedSet = state.markersMapId === getActiveMapId() ? state.existingMarkers?.[setId] : null;
+    return savedSet?.label
+      || Object.values(state.defaultSets).find(set => set.id === setId)?.label
+      || (setId === "1" ? "SPAWN" : setId === "2" ? "Bases" : setId);
   }
 
   function applySmartDefaultsForType(newType, preservePoints = true) {
     state.type = newType;
-    const def = state.defaultSets[newType] || (newType === "poi"
-      ? { id: "1", label: "SPAWN" }
-      : { id: "2", label: "Bases" });
-
     if (!state.setCustomEdited) {
-      state.setId = def.id;
-      const existingSet = state.existingMarkers?.[state.setId];
-      state.setLabel = existingSet?.label || def.label;
-    }
-    if (!state.markerIdCustomEdited) {
-      state.markerId = computeNextMarkerId(state.setId);
+      const standard = newType === "poi" ? "1" : "2";
+      state.setId = state.role === "admin" ? state.defaultSets[newType]?.id || standard : standard;
+      state.setLabel = getSetLabel(state.setId);
     }
     if (newType === "poi") {
-      if (state.label === "Base" || !state.label) state.label = "SPAWN";
+      if (state.role === "admin" && !state.editing && (state.label === "Base" || !state.label)) {
+        state.label = "SPAWN";
+      }
       if (!preservePoints && state.points.length > 1) {
         state.points = [state.points[state.points.length - 1]];
       }
-    } else {
+    } else if (state.role === "admin" && !state.editing) {
       if (state.label === "SPAWN" || !state.label) state.label = "Base";
     }
+  }
+
+  function startNewMarker(type = "shape") {
+    state.editing = null;
+    state.pendingCreate = null;
+    state.draftMapId = null;
+    state.setCustomEdited = false;
+    state.points = [];
+    state.label = state.role === "guest" ? "" : "Base";
+    state.detail = "";
+    state.lineColorHex = state.defaultColor;
+    state.fillColorHex = state.defaultColor;
+    state.poiColor = state.defaultColor;
+    state.lineOpacity = 1;
+    state.fillOpacity = 0.35;
+    state.lineWidth = 2;
+    state.depthTest = false;
+    state.icon = "spawn.png";
+    state.anchorX = 16;
+    state.anchorY = 16;
+    state.listed = true;
+    state.minDistance = 0;
+    state.maxDistance = 10000000;
+    applySmartDefaultsForType(type, false);
+  }
+
+  function usesColorPin() {
+    return state.role === "guest" || state.editing?.playerOwned === true;
   }
 
   function calculateCenterPosition(pts, fallbackY) {
@@ -200,10 +220,10 @@
       return {
         classes: [],
         detail,
-        icon: (state.icon || "spawn.png").trim(),
+        icon: usesColorPin() ? `api/bm-editor/poi-icon/${state.poiColor.slice(1)}.svg` : (state.icon || "spawn.png").trim(),
         anchor: {
-          x: Math.round(Number(state.anchorX) || 16),
-          y: Math.round(Number(state.anchorY) || 16)
+          x: usesColorPin() ? 12 : Math.round(Number(state.anchorX) || 16),
+          y: usesColorPin() ? 28 : Math.round(Number(state.anchorY) || 16)
         },
         minDistance,
         maxDistance,
@@ -299,42 +319,18 @@
     };
   }
 
-  /**
-   * Builds the merged markers.json object with the current marker appended.
-   */
-  function buildMergedMarkersJson() {
-    const clone = JSON.parse(JSON.stringify(state.existingMarkers || {}));
-    const sId = (state.setId || "2").trim();
-    const mId = (state.markerId || "1").trim();
-    if (!clone[sId]) {
-      clone[sId] = {
-        label: (state.setLabel || sId).trim(),
-        toggleable: true,
-        defaultHidden: false,
-        sorting: 0,
-        markers: {}
-      };
-    } else if (state.setLabel && state.setLabel.trim()) {
-      clone[sId].label = state.setLabel.trim();
-    }
-    if (!clone[sId].markers) clone[sId].markers = {};
-    clone[sId].markers[mId] = buildMarkerObject();
-    return clone;
-  }
-
   function buildJsonExportText() {
-    const sId = (state.setId || "2").trim();
-    const mId = (state.markerId || "1").trim();
-    const markerObj = buildMarkerObject();
-
+    const sets = state.markersMapId === getActiveMapId() ? state.exportMarkers : {};
+    const setId = state.setId;
     if (state.jsonMode === "single") {
-      return JSON.stringify({ [mId]: markerObj }, null, 2);
+      const saved = state.editing;
+      const marker = saved && sets[saved.setId]?.markers?.[saved.id];
+      return JSON.stringify(marker ? { [saved.id]: marker } : {}, null, 2);
     }
     if (state.jsonMode === "append") {
-      const merged = buildMergedMarkersJson();
-      return JSON.stringify({ [sId]: merged[sId] }, null, 2);
+      return JSON.stringify(sets[setId] ? { [setId]: sets[setId] } : {}, null, 2);
     }
-    return JSON.stringify(buildMergedMarkersJson());
+    return JSON.stringify(sets, null, 2);
   }
 
   /**
@@ -419,7 +415,8 @@
     previewMeshes = [];
     previewMarkerSet.clear();
 
-    if (!state.panelOpen || state.activeTab !== "create" || state.points.length === 0) {
+    if (!state.role || !state.panelOpen || state.activeTab !== "create" || state.points.length === 0
+        || state.draftMapId !== getActiveMapId()) {
       bm.mapViewer.redraw();
       return;
     }
@@ -513,237 +510,250 @@
     bm.mapViewer.redraw();
   }
 
-  /**
-   * Fetches current markers.json and server configuration.
-   */
-  async function verifyAdminToken(showFeedback = false) {
-    const token = (state.editToken || "").trim();
-    try {
-      localStorage.setItem(TOKEN_STORAGE_KEY, token);
-    } catch (_) {}
-
-    try {
-      const resp = await fetch(`/api/bm-editor/verify?token=${encodeURIComponent(token)}&_t=${Date.now()}`, {
-        cache: "no-store"
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        state.tokenVerified = !!data.authenticated;
-        updateTokenStatusBadge();
-        if (showFeedback) {
-          if (state.tokenVerified) {
-            showToast("🔓 Admin token verified! You can now create, edit, and delete markers.");
-          } else {
-            showToast("🔒 Invalid token. Check server console (or run: bmmweb token).", "error");
-          }
-        }
-        return state.tokenVerified;
-      }
-    } catch (_) {}
-    return false;
+  function authHeaders() {
+    if (state.role === "admin") return { "X-BM-Token": state.adminToken };
+    if (state.session) return { Authorization: `Bearer ${state.session}` };
+    return {};
   }
 
-  function updateTokenStatusBadge() {
-    const badge = document.getElementById("bm-ed-token-badge");
-    if (!badge) return;
-    if (!state.tokenRequired || state.tokenVerified) {
-      badge.className = "bm-ed-token-badge verified";
-      badge.textContent = "🔓 Verified";
-    } else {
-      badge.className = "bm-ed-token-badge locked";
-      badge.textContent = "🔒 Console Token Required";
+  async function editorRequest(path, { method = "GET", data, headers = authHeaders() } = {}) {
+    if (data) {
+      // BlueMap 5.29 can consume a coalesced body while reading the request headers.
+      const bytes = new TextEncoder().encode(JSON.stringify(data));
+      let raw = "";
+      for (const byte of bytes) raw += String.fromCharCode(byte);
+      headers = { ...headers, "X-BM-Payload": btoa(raw) };
+    }
+    const response = await fetch(`/api/bm-editor/${path}`, {
+      method,
+      cache: "no-store",
+      headers
+    });
+    const result = await response.json();
+    if (!response.ok || result.ok === false) {
+      const error = new Error(result.error || `HTTP ${response.status}`);
+      error.status = response.status;
+      error.code = result.code;
+      throw error;
+    }
+    return result;
+  }
+
+  async function signIn(mode, resume = false) {
+    if (state.signingIn) return;
+    state.signingIn = true;
+    state.loginError = "";
+    renderLeftPanel();
+    try {
+      let identity;
+      if (mode === "admin") {
+        const token = state.editToken.trim();
+        if (!token) throw new Error("Enter your admin token.");
+        identity = await editorRequest("verify", { method: "POST", headers: { "X-BM-Token": token } });
+        state.adminToken = token;
+        state.session = "";
+        try {
+          if (adminPage) localStorage.setItem(TOKEN_STORAGE_KEY, token);
+          sessionStorage.removeItem(SESSION_STORAGE_KEY);
+        } catch (_) {}
+      } else {
+        const username = state.loginName.trim();
+        if (!resume && !username) throw new Error("Enter your Minecraft name.");
+        identity = resume ? await editorRequest("session")
+          : await editorRequest("login", { method: "POST", data: { username }, headers: {} });
+        state.session = identity.session || state.session;
+        try { sessionStorage.setItem(SESSION_STORAGE_KEY, state.session); } catch (_) {}
+      }
+      state.role = identity.role;
+      state.username = identity.username;
+      state.defaultColor = identity.defaultColor || "#3b82f6";
+      state.activeTab = "create";
+      startNewMarker();
+      refreshServerData();
+    } catch (error) {
+      state.loginError = error.message;
+      if (resume && (error.status === 401 || error.status === 403)) {
+        state.session = "";
+        try { sessionStorage.removeItem(SESSION_STORAGE_KEY); } catch (_) {}
+      }
+    } finally {
+      state.signingIn = false;
+      renderLeftPanel();
     }
   }
 
-  /**
-   * Fetches current markers.json and server configuration.
-   */
+  function clearLogin(message = "") {
+    refreshSequence++;
+    state.role = null;
+    state.adminToken = "";
+    state.editToken = "";
+    state.session = "";
+    state.defaultColor = "#3b82f6";
+    state.loginMode = defaultLoginMode;
+    state.loginError = message;
+    state.existingMarkers = {};
+    state.exportMarkers = {};
+    state.markersMapId = null;
+    try {
+      if (adminPage) localStorage.removeItem(TOKEN_STORAGE_KEY);
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch (_) {}
+    startNewMarker();
+    update3DPreview();
+    renderLeftPanel();
+  }
+
+  function signOut() {
+    if (state.session) editorRequest("logout", { method: "POST" }).catch(() => {});
+    clearLogin();
+  }
+
+  async function loadEditorSettings() {
+    try {
+      const data = await editorRequest("status");
+      state.mapId = data.defaultMap || state.mapId;
+      if (data.defaultSets) state.defaultSets = data.defaultSets;
+      if (data.icons?.length) state.availableIcons = data.icons;
+      if (data.protectedMarkers) state.protectedMarkers = data.protectedMarkers;
+    } catch (error) {
+      showToast(`Could not load editor settings: ${error.message}`, "error");
+    }
+  }
+
   async function refreshServerData() {
-    state.mapId = getActiveMapId();
+    if (!state.role) return;
+    const mapId = getActiveMapId();
+    const sequence = ++refreshSequence;
+    const query = `?map=${encodeURIComponent(mapId)}`;
     try {
-      const statusResp = await fetch(
-        `/api/bm-editor/status?token=${encodeURIComponent((state.editToken || "").trim())}&_t=${Date.now()}`,
-        { cache: "no-store" }
-      );
-      if (statusResp.ok) {
-        const statusData = await statusResp.json();
-        if (statusData.defaultSets) state.defaultSets = statusData.defaultSets;
-        if (Array.isArray(statusData.icons) && statusData.icons.length > 0) {
-          state.availableIcons = statusData.icons;
-        }
-        if (Array.isArray(statusData.protectedMarkers)) {
-          state.protectedMarkers = statusData.protectedMarkers;
-        }
-        if (typeof statusData.tokenRequired === "boolean") {
-          state.tokenRequired = statusData.tokenRequired;
-        }
-        if (typeof statusData.authenticated === "boolean") {
-          state.tokenVerified = statusData.authenticated;
-        }
-      }
-    } catch (_) {}
-
-    try {
-      const markersResp = await fetch(`/api/bm-editor/markers?map=${encodeURIComponent(state.mapId)}&_t=${Date.now()}`, {
-        cache: "no-store"
-      });
-      if (markersResp.ok) {
-        state.existingMarkers = await markersResp.json();
-        if (!state.markerIdCustomEdited) {
-          state.markerId = computeNextMarkerId(state.setId);
-        }
-        renderLeftPanel();
-        return;
-      }
-    } catch (_) {}
-
-    // Fallback to live/markers.json
-    try {
-      const fallbackResp = await fetch(`maps/${encodeURIComponent(state.mapId)}/live/markers.json?_t=${Date.now()}`, {
-        cache: "no-store"
-      });
-      if (fallbackResp.ok) {
-        state.existingMarkers = await fallbackResp.json();
-        if (!state.markerIdCustomEdited) {
-          state.markerId = computeNextMarkerId(state.setId);
-        }
-        renderLeftPanel();
-      }
-    } catch (_) {}
+      const [editorData, exportData] = await Promise.all([
+        editorRequest(`claims${query}`),
+        state.role === "admin" ? editorRequest(`markers${query}`) : Promise.resolve({})
+      ]);
+      if (sequence !== refreshSequence || mapId !== getActiveMapId()) return;
+      state.existingMarkers = editorData.sets;
+      state.exportMarkers = exportData;
+      state.markersMapId = mapId;
+      renderLeftPanel();
+    } catch (error) {
+      if (sequence !== refreshSequence) return;
+      if (error.status === 401) clearLogin(error.message);
+      else showToast(`Could not load claims: ${error.message}`, "error");
+    }
   }
 
-  /**
-   * Submits the created marker to the server when pressing the green checkmark.
-   */
-  async function submitMarkerToServer() {
-    if (state.tokenRequired && !(state.editToken || "").trim()) {
-      showToast("🔑 Please enter the Admin Token from your server console first (run: bmmweb token).", "error");
-      document.getElementById("bm-ed-admin-token")?.focus();
-      return;
-    }
-    if (state.type === "poi" && state.points.length < 1) {
-      showToast("Click at least 1 block on the map to set the POI position.", "error");
-      return;
-    }
-    if (state.type === "line" && state.points.length < 2) {
-      showToast("Select at least 2 blocks on the map to create a Line.", "error");
-      return;
-    }
-    if ((state.type === "shape" || state.type === "extrude") && state.points.length < 3) {
-      showToast(`Select at least 3 blocks on the map to create a ${state.type === "extrude" ? "3D Extrude" : "Shape"} (currently ${state.points.length}).`, "error");
-      return;
-    }
-
-    const mapId = getActiveMapId();
-    const markerObj = buildMarkerObject();
-    const payload = {
-      token: (state.editToken || "").trim(),
-      mapId,
-      setId: (state.setId || "2").trim(),
-      setLabel: (state.setLabel || state.setId || "Bases").trim(),
-      toggleable: true,
-      defaultHidden: false,
-      markerId: (state.markerId || "1").trim(),
-      marker: markerObj
-    };
-
+  async function refreshMapMarkers(mapId) {
     try {
-      const b64 = encodeUtf8Base64(JSON.stringify(payload));
-      const resp = await fetch(`/api/bm-editor/upsert?b64=${encodeURIComponent(b64)}&_t=${Date.now()}`, {
-        method: "GET",
-        headers: { "X-BM-Payload": b64 },
-        cache: "no-store"
-      });
-      const data = await resp.json();
-      if (!resp.ok || !data.ok) {
-        if (data.error && data.error.toLowerCase().includes("token")) {
-          state.tokenVerified = false;
-          updateTokenStatusBadge();
-          document.getElementById("bm-ed-admin-token")?.focus();
-        }
-        throw new Error(data.error || `HTTP ${resp.status}`);
+      const response = await fetch(`maps/${encodeURIComponent(mapId)}/live/markers.json`, { cache: "no-store" });
+      if (!response.ok) return;
+      const markers = await response.json();
+      if (mapId !== getActiveMapId()) return;
+      window.bluemap?.markerFileManager?.updateFromData(markers);
+      window.bluemap?.mapViewer?.redraw();
+    } catch (_) {
+      // BlueMap also refreshes this marker data through its normal live updates.
+    }
+  }
+
+  function newRequestId() {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+
+  async function submitMarkerToServer() {
+    if (!state.role || state.saving) return;
+    const mapId = getActiveMapId();
+    if (state.draftMapId && state.draftMapId !== mapId) {
+      showToast("Return to the draft's map or start a new marker.", "error");
+      return;
+    }
+    if (!state.label.trim()) {
+      showToast("Enter a name for the claim.", "error");
+      return;
+    }
+    const minPoints = state.type === "poi" ? 1 : state.type === "line" ? 2 : 3;
+    if (state.points.length < minPoints) {
+      showToast(`Select at least ${minPoints} point${minPoints === 1 ? "" : "s"} on the map.`, "error");
+      return;
+    }
+
+    const marker = buildMarkerObject();
+    const payload = {
+      mapId, setId: state.setId, marker,
+      color: state.type === "poi" ? state.poiColor : state.lineColorHex
+    };
+    if (state.role === "admin" && state.setLabel.trim()) payload.setLabel = state.setLabel.trim();
+    if (state.editing) {
+      payload.markerId = state.editing.id;
+      if (state.editing.revision == null) payload.legacy = true;
+      else payload.revision = state.editing.revision;
+    } else {
+      const draft = JSON.stringify(payload);
+      if (state.pendingCreate?.draft !== draft) {
+        state.pendingCreate = { draft, requestId: newRequestId() };
       }
+      payload.requestId = state.pendingCreate.requestId;
+    }
 
-      state.tokenVerified = true;
-      updateTokenStatusBadge();
-      state.existingMarkers = data.markers || buildMergedMarkersJson();
-
-      // Immediately update BlueMap's live markers in this browser
-      if (window.bluemap?.markerFileManager) {
-        window.bluemap.markerFileManager.updateFromData(state.existingMarkers);
-      }
-      if (window.bluemap?.mapViewer) {
-        window.bluemap.mapViewer.redraw();
-      }
-
-      showToast(`✓ Saved "${markerObj.label}" (Set ${data.setId} "${data.setLabel}" → ID ${data.markerId}) to BlueMap!`);
-
-      // Prepare for next marker
-      state.points = [];
-      state.markerIdCustomEdited = false;
-      state.markerId = computeNextMarkerId(state.setId);
+    state.saving = true;
+    renderLeftPanel();
+    try {
+      const data = await editorRequest("upsert", { method: "POST", data: payload });
+      showToast(`Saved “${marker.label}” to BlueMap.`);
+      startNewMarker(state.type);
+      await Promise.all([refreshMapMarkers(data.mapId), refreshServerData()]);
+    } catch (error) {
+      handleMutationError("Could not save claim", error);
+    } finally {
+      state.saving = false;
       update3DPreview();
       renderLeftPanel();
-    } catch (err) {
-      showToast(`Failed to save to server: ${err.message}`, "error");
     }
   }
 
-  function encodeUtf8Base64(str) {
-    const bytes = new TextEncoder().encode(str);
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) {
-      bin += String.fromCharCode(bytes[i]);
+  function handleMutationError(label, error) {
+    if (error.status === 401) {
+      clearLogin(error.message);
+      return;
     }
-    return btoa(bin);
+    showToast(`${label}: ${error.message}`, "error");
+    if (error.code === "revision_conflict") refreshServerData();
   }
 
   async function deleteSavedMarker(mapId, setId, markerId) {
-    if (isProtectedMarker(mapId, setId, markerId)) {
-      showToast(`Marker ${setId}:${markerId} (SPAWN) is protected and cannot be deleted.`, "error");
-      return;
-    }
-    if (state.tokenRequired && !(state.editToken || "").trim()) {
-      showToast("🔑 Please enter the Admin Token from your server console first (run: bmmweb token).", "error");
-      document.getElementById("bm-ed-admin-token")?.focus();
-      return;
-    }
+    if (!state.role || state.saving || mapId !== getActiveMapId() || mapId !== state.markersMapId) return;
+    const marker = state.existingMarkers[setId]?.markers?.[markerId];
+    if (!marker || (!marker.claim && isProtectedMarker(mapId, setId, markerId))) return;
+    const data = { mapId, setId, markerId };
+    if (marker.claim) data.revision = marker.claim.revision;
+    else data.legacy = true;
+    state.saving = true;
+    renderLeftPanel();
     try {
-      const b64 = encodeUtf8Base64(JSON.stringify({
-        token: (state.editToken || "").trim(),
-        mapId,
-        setId,
-        markerId
-      }));
-      const resp = await fetch(`/api/bm-editor/delete?b64=${encodeURIComponent(b64)}&_t=${Date.now()}`, {
-        method: "GET",
-        headers: { "X-BM-Payload": b64 },
-        cache: "no-store"
-      });
-      const data = await resp.json();
-      if (!resp.ok || !data.ok) {
-        throw new Error(data.error || `HTTP ${resp.status}`);
-      }
-      state.tokenVerified = true;
-      updateTokenStatusBadge();
-      state.existingMarkers = data.markers || {};
-      if (window.bluemap?.markerFileManager) {
-        window.bluemap.markerFileManager.updateFromData(state.existingMarkers);
-      }
-      if (window.bluemap?.mapViewer) {
-        window.bluemap.mapViewer.redraw();
-      }
-      if (!state.markerIdCustomEdited) {
-        state.markerId = computeNextMarkerId(state.setId);
-      }
-      showToast(`Deleted marker #${markerId} from set "${setId}".`);
+      await editorRequest("delete", { method: "POST", data });
+      if (state.editing?.id === markerId && state.editing.setId === setId) startNewMarker();
+      showToast(`Deleted “${marker.label || markerId}”.`);
+      await Promise.all([refreshMapMarkers(mapId), refreshServerData()]);
+    } catch (error) {
+      handleMutationError("Could not delete claim", error);
+    } finally {
+      state.saving = false;
+      update3DPreview();
       renderLeftPanel();
-    } catch (err) {
-      showToast(`Delete failed: ${err.message}`, "error");
     }
   }
 
   function addBlockPoint(rawBlock) {
+    if (!state.role || state.saving) return;
+    const mapId = getActiveMapId();
+    if (state.draftMapId && state.draftMapId !== mapId) {
+      showToast("Return to the draft's map or start a new marker.", "error");
+      return;
+    }
+    state.draftMapId = mapId;
     const offset = state.snapCenter ? 0.5 : 0;
     const pt = {
       x: roundCoord(Number(rawBlock.x) + offset),
@@ -790,6 +800,7 @@
 
     const oldBox = popupEl.querySelector(".bm-popup-editor-box");
     if (oldBox) oldBox.remove();
+    if (!state.role || state.saving) return;
 
     const box = document.createElement("div");
     box.className = "bm-popup-editor-box";
@@ -845,10 +856,7 @@
       btn.textContent = t.label;
       btn.addEventListener("click", e => {
         e.stopPropagation();
-        state.setCustomEdited = false;
-        state.markerIdCustomEdited = false;
-        applySmartDefaultsForType(t.id, false);
-        state.points = [];
+        startNewMarker(t.id);
         state.panelOpen = true;
         state.activeTab = "create";
         state.pickingEnabled = true;
@@ -916,24 +924,74 @@
     update3DPreview();
   }
 
+  function renderLogin(panel) {
+    const guest = usersPage && state.loginMode === "guest";
+    panel.innerHTML = `
+      <div class="bm-ed-header">
+        <div class="bm-ed-title-wrap"><span>⬡ Marker Studio</span></div>
+        <button type="button" class="bm-ed-icon-btn" data-close-editor aria-label="Close Studio">✕</button>
+      </div>
+      <form class="bm-ed-token-bar" id="bm-ed-login-form">
+        <div class="bm-ed-field">
+          <label for="bm-ed-sign-in-input">${guest ? "Minecraft name" : "Admin token"}</label>
+          <input id="bm-ed-sign-in-input"
+            type="${guest ? "text" : "password"}"
+            value="${escapeHtml(guest ? state.loginName : state.editToken)}"
+            autocomplete="${guest ? "username" : "off"}" ${guest ? 'maxlength="16"' : ""} spellcheck="false" required>
+        </div>
+        ${state.loginError ? `<p class="bm-ed-login-error" role="alert">${escapeHtml(state.loginError)}</p>` : ""}
+        <div class="bm-ed-btn-row">
+          <button type="submit" class="bm-ed-btn-secondary" ${state.signingIn ? "disabled" : ""}>Sign in</button>
+          ${usersPage
+            ? `<button type="button" class="bm-ed-btn-secondary" id="bm-ed-login-mode" ${state.signingIn ? "disabled" : ""}>
+                 ${guest ? "Use admin token" : "Use Minecraft name"}
+               </button>`
+            : `<a class="bm-ed-link" href="/users">Sign in with a Minecraft name</a>`}
+        </div>
+      </form>
+    `;
+    const input = panel.querySelector("#bm-ed-sign-in-input");
+    input.addEventListener("input", () => {
+      if (guest) state.loginName = input.value;
+      else state.editToken = input.value;
+    });
+    panel.querySelector("#bm-ed-login-form").addEventListener("submit", event => {
+      event.preventDefault();
+      signIn(guest ? "guest" : "admin");
+    });
+    panel.querySelector("#bm-ed-login-mode")?.addEventListener("click", () => {
+      state.loginMode = guest ? "admin" : "guest";
+      state.loginError = "";
+      renderLeftPanel();
+      panel.querySelector("#bm-ed-sign-in-input").focus();
+    });
+    panel.querySelector("[data-close-editor]").addEventListener("click", closeLeftPanel);
+  }
+
   function renderLeftPanel() {
     const { launcher, panel } = ensureLeftPanelExists();
     launcher.hidden = state.panelOpen;
     panel.hidden = !state.panelOpen;
     if (!state.panelOpen) return;
+    if (!state.role) {
+      renderLogin(panel);
+      return;
+    }
 
     const mapId = getActiveMapId();
-    state.mapId = mapId;
-
-    const existingSetEntries = Object.entries(state.existingMarkers || {});
-    const setOptionsHtml = [
-      `<option value="1" ${state.setId === "1" ? "selected" : ""}>Set 1 — ${escapeHtml(state.existingMarkers?.["1"]?.label || "SPAWN")} (POIs)</option>`,
-      `<option value="2" ${state.setId === "2" ? "selected" : ""}>Set 2 — ${escapeHtml(state.existingMarkers?.["2"]?.label || "Bases")} (Shapes)</option>`,
-      ...existingSetEntries
-        .filter(([k]) => k !== "1" && k !== "2")
-        .map(([k, v]) => `<option value="${escapeHtml(k)}" ${state.setId === k ? "selected" : ""}>Set ${escapeHtml(k)} — ${escapeHtml(v?.label || k)}</option>`),
-      `<option value="__custom__" ${!["1", "2", ...existingSetEntries.map(([k]) => k)].includes(state.setId) ? "selected" : ""}>+ Custom Set ID...</option>`
-    ].join("");
+    const admin = state.role === "admin";
+    const existingSetEntries = state.markersMapId === mapId ? Object.entries(state.existingMarkers) : [];
+    const setIds = new Set(["1", "2"]);
+    if (admin) {
+      existingSetEntries.forEach(([id]) => setIds.add(id));
+      Object.values(state.defaultSets).forEach(set => setIds.add(set.id));
+    }
+    setIds.add(state.setId);
+    const setOptionsHtml = Array.from(setIds, id => {
+      const label = id === "1" ? "POI" : id === "2" ? "Bases" : getSetLabel(id);
+      return `<option value="${escapeHtml(id)}" ${state.setId === id ? "selected" : ""}>
+        ${escapeHtml(id)} – ${escapeHtml(label)}</option>`;
+    }).join("");
 
     const pointsHtml = state.points.length === 0
       ? `<div style="font-size:0.76rem;color:var(--bm-ed-muted);text-align:center;padding:0.45rem 0;">Left-click any block on the map to add positions.</div>`
@@ -948,7 +1006,15 @@
         `).join("");
 
     let typeSpecificHtml = "";
-    if (state.type === "poi") {
+    if (state.type === "poi" && usesColorPin()) {
+      typeSpecificHtml = `
+        <div class="bm-ed-section">
+          <div class="bm-ed-field">
+            <label for="bm-ed-poi-color">Pin color</label>
+            <input id="bm-ed-poi-color" type="color" value="${escapeHtml(state.poiColor)}">
+          </div>
+        </div>`;
+    } else if (state.type === "poi") {
       const iconChips = state.availableIcons.map(ic =>
         `<button type="button" class="bm-ed-chip" data-icon-pick="${escapeHtml(ic)}">${escapeHtml(ic)}</button>`
       ).join("");
@@ -957,7 +1023,7 @@
           <div class="bm-ed-section-title"><span>POI Icon & Anchor</span></div>
           <div class="bm-ed-field">
             <label for="bm-ed-icon-input">Icon Path / URL</label>
-            <input id="bm-ed-icon-input" type="text" value="${escapeHtml(state.icon)}" placeholder="spawn.png">
+            <input id="bm-ed-icon-input" type="text" maxlength="${MAX_TEXT_LENGTH}" value="${escapeHtml(state.icon)}" placeholder="spawn.png">
           </div>
           <div class="bm-ed-icon-chips">${iconChips}</div>
           <div class="bm-ed-grid-2">
@@ -1048,19 +1114,21 @@
           const mListHtml = mEntries.length === 0
             ? `<div style="font-size:0.74rem;color:var(--bm-ed-muted);padding:0.2rem 0.4rem;">Empty set (0 markers)</div>`
             : mEntries.map(([mId, mObj]) => {
-                const prot = isProtectedMarker(mapId, sId, mId);
+                const prot = !mObj.claim && isProtectedMarker(mapId, sId, mId);
+                const supported = ["poi", "shape", "extrude", "line"].includes(mObj.type);
                 return `
                   <div class="bm-ed-saved-marker">
                     <div>
                       <strong>#${escapeHtml(mId)} ${escapeHtml(mObj.label || mId)}</strong>
                       <span style="font-size:0.7rem;color:var(--bm-ed-muted);margin-left:0.3rem;">(${escapeHtml(mObj.type || "marker")})</span>
+                      ${admin && mObj.claim ? `<small>${escapeHtml(mObj.claim.username)}</small>` : ""}
                     </div>
                     <div class="bm-ed-saved-actions">
                       <button type="button" class="bm-popup-mini-btn" data-fly-set="${escapeHtml(sId)}" data-fly-id="${escapeHtml(mId)}" title="Fly to marker">🎯</button>
-                      <button type="button" class="bm-popup-mini-btn" data-edit-set="${escapeHtml(sId)}" data-edit-id="${escapeHtml(mId)}" title="Load into editor">✎</button>
+                      ${!prot && supported ? `<button type="button" class="bm-popup-mini-btn" data-edit-set="${escapeHtml(sId)}" data-edit-id="${escapeHtml(mId)}" title="Load into editor">✎</button>` : ""}
                       ${prot
                         ? `<span title="Protected Marker" style="font-size:0.75rem;padding:0 0.25rem;">🔒</span>`
-                        : `<button type="button" class="bm-popup-mini-btn" data-del-set="${escapeHtml(sId)}" data-del-id="${escapeHtml(mId)}" title="Delete marker">🗑</button>`
+                        : `<button type="button" class="bm-popup-mini-btn" data-del-set="${escapeHtml(sId)}" data-del-id="${escapeHtml(mId)}" title="Delete marker" ${state.saving ? "disabled" : ""}>🗑</button>`
                       }
                     </div>
                   </div>
@@ -1084,7 +1152,8 @@
           <span class="bm-ed-map-badge">${escapeHtml(mapId)}</span>
         </div>
         <div class="bm-ed-header-actions">
-          <button type="button" id="bm-ed-header-check-btn" class="bm-ed-check-btn" title="Save Marker to Server (Green Checkmark)">
+          <button type="button" id="bm-ed-header-check-btn" class="bm-ed-check-btn"
+            ${state.activeTab !== "create" ? "hidden" : ""} ${state.saving ? "disabled" : ""}>
             ✓ Save
           </button>
           <button type="button" id="bm-ed-close-btn" class="bm-ed-icon-btn" title="Close Studio">✕</button>
@@ -1096,33 +1165,17 @@
           ＋ Create / Edit
         </button>
         <button type="button" class="bm-ed-tab ${state.activeTab === "saved" ? "active" : ""}" data-tab="saved">
-          📋 Saved Markers
+          ${admin ? "Saved markers" : "My claims"}
         </button>
       </div>
 
-      <div class="bm-ed-token-bar">
-        <div class="bm-ed-token-top">
-          <span>🔑 Admin Console Token</span>
-          <span id="bm-ed-token-badge" class="bm-ed-token-badge ${!state.tokenRequired || state.tokenVerified ? "verified" : "locked"}">
-            ${!state.tokenRequired || state.tokenVerified ? "🔓 Verified" : "🔒 Console Token Required"}
-          </span>
-        </div>
-        <div class="bm-ed-token-input-row">
-          <input
-            id="bm-ed-admin-token"
-            type="${state.showToken ? "text" : "password"}"
-            value="${escapeHtml(state.editToken)}"
-            placeholder="Paste token from console (bmmweb token)..."
-            autocomplete="off"
-            spellcheck="false"
-          >
-          <button type="button" id="bm-ed-toggle-token-vis" class="bm-popup-mini-btn" title="Show/Hide Token">${state.showToken ? "🙈" : "👁"}</button>
-          <button type="button" id="bm-ed-verify-token-btn" class="bm-popup-mini-btn" title="Verify Token">Check</button>
-        </div>
+      <div class="bm-ed-token-bar bm-ed-token-top">
+        <span>${escapeHtml(state.username)}</span>
+        <button type="button" id="bm-ed-logout" class="bm-popup-mini-btn" ${state.saving ? "disabled" : ""}>Sign out</button>
       </div>
 
       <!-- CREATE TAB -->
-      <div class="bm-ed-body" ${state.activeTab === "create" ? "" : "hidden"}>
+      <div class="bm-ed-body" ${state.activeTab === "create" ? "" : "hidden"} ${state.saving ? "inert" : ""}>
         <div class="bm-ed-section">
           <div class="bm-ed-section-title"><span>1. Marker Type</span></div>
           <div class="bm-ed-type-bar">
@@ -1134,35 +1187,27 @@
         </div>
 
         <div class="bm-ed-section">
-          <div class="bm-ed-section-title"><span>2. ID & Label Variables</span></div>
-          <div class="bm-ed-field">
-            <label for="bm-ed-set-preset">Preset Marker Set</label>
-            <select id="bm-ed-set-preset">${setOptionsHtml}</select>
+          <div class="bm-ed-section-title">
+            <span>${state.editing ? "Edit marker" : "New marker"}</span>
+            ${state.editing || (state.draftMapId && state.draftMapId !== mapId)
+              ? '<button type="button" id="bm-ed-new-marker" class="bm-popup-mini-btn">New marker</button>' : ""}
           </div>
-          <div class="bm-ed-grid-2">
-            <div class="bm-ed-field">
-              <label for="bm-ed-set-id">Set ID (1=POI, 2=Bases)</label>
-              <input id="bm-ed-set-id" type="text" value="${escapeHtml(state.setId)}" required>
-            </div>
-            <div class="bm-ed-field">
+          <div class="bm-ed-field">
+            <label for="bm-ed-set-id">Set ID</label>
+            <select id="bm-ed-set-id" ${state.editing && state.editing.revision == null ? "disabled" : ""}>${setOptionsHtml}</select>
+          </div>
+          ${admin ? `<div class="bm-ed-field">
               <label for="bm-ed-set-label">Set Label</label>
-              <input id="bm-ed-set-label" type="text" value="${escapeHtml(state.setLabel)}" required>
-            </div>
-          </div>
-          <div class="bm-ed-grid-2">
+              <input id="bm-ed-set-label" type="text" maxlength="${MAX_TEXT_LENGTH}" value="${escapeHtml(state.setLabel)}">
+            </div>` : ""}
             <div class="bm-ed-field">
-              <label for="bm-ed-marker-id">Marker ID</label>
-              <input id="bm-ed-marker-id" type="text" value="${escapeHtml(state.markerId)}" required>
+              <label for="bm-ed-marker-label">Name</label>
+              <input id="bm-ed-marker-label" type="text" maxlength="${MAX_TEXT_LENGTH}" value="${escapeHtml(state.label)}" placeholder="e.g. SPAWN or Base" required>
             </div>
-            <div class="bm-ed-field">
-              <label for="bm-ed-marker-label">Marker Label</label>
-              <input id="bm-ed-marker-label" type="text" value="${escapeHtml(state.label)}" placeholder="e.g. SPAWN or Base" required>
-            </div>
-          </div>
-          <div class="bm-ed-field">
+          ${admin && state.editing && state.editing.revision == null ? `<div class="bm-ed-field">
             <label for="bm-ed-marker-detail">Detail / Popup Description (optional)</label>
-            <input id="bm-ed-marker-detail" type="text" value="${escapeHtml(state.detail)}" placeholder="Defaults to Marker Label">
-          </div>
+            <input id="bm-ed-marker-detail" type="text" maxlength="${MAX_TEXT_LENGTH}" value="${escapeHtml(state.detail)}" placeholder="Defaults to Marker Label">
+          </div>` : ""}
         </div>
 
         <div class="bm-ed-section">
@@ -1195,9 +1240,9 @@
 
         ${typeSpecificHtml}
 
-        <div class="bm-ed-section">
+        ${admin ? `<div class="bm-ed-section">
           <div class="bm-ed-section-title">
-            <span>4. markers.json Export / PC Tool</span>
+            <span>markers.json export</span>
             <select id="bm-ed-json-mode" style="width:auto;padding:0.15rem 0.35rem;font-size:0.72rem;">
               <option value="full" ${state.jsonMode === "full" ? "selected" : ""}>Full markers.json</option>
               <option value="append" ${state.jsonMode === "append" ? "selected" : ""}>Set Entry (${escapeHtml(state.setId)})</option>
@@ -1209,7 +1254,7 @@
             <button type="button" id="bm-ed-copy-json-btn" class="bm-ed-btn-secondary">📋 Copy JSON</button>
             <button type="button" id="bm-ed-download-json-btn" class="bm-ed-btn-secondary">⬇ Download markers.json</button>
           </div>
-        </div>
+        </div>` : ""}
       </div>
 
       <!-- SAVED MARKERS TAB -->
@@ -1220,10 +1265,10 @@
         ${savedSetsHtml}
       </div>
 
-      <div class="bm-ed-footer">
-        <button type="button" id="bm-editor-submit-btn" class="bm-ed-submit-main">
+      <div class="bm-ed-footer" ${state.activeTab !== "create" ? "hidden" : ""}>
+        <button type="button" id="bm-editor-submit-btn" class="bm-ed-submit-main" ${state.saving ? "disabled" : ""}>
           <span>✓</span>
-          <span>Create & Save to BlueMap Server</span>
+          <span>${state.editing ? "Save changes" : "Create claim"}</span>
         </button>
       </div>
     `;
@@ -1242,36 +1287,11 @@
     panel.querySelector("#bm-ed-close-btn")?.addEventListener("click", closeLeftPanel);
     panel.querySelector("#bm-ed-header-check-btn")?.addEventListener("click", submitMarkerToServer);
     panel.querySelector("#bm-editor-submit-btn")?.addEventListener("click", submitMarkerToServer);
-
-    // Admin Token Controls
-    const tokenInput = panel.querySelector("#bm-ed-admin-token");
-    if (tokenInput) {
-      tokenInput.addEventListener("input", e => {
-        state.editToken = e.target.value;
-        try {
-          localStorage.setItem(TOKEN_STORAGE_KEY, state.editToken.trim());
-        } catch (_) {}
-      });
-      tokenInput.addEventListener("change", () => {
-        verifyAdminToken(false);
-      });
-      tokenInput.addEventListener("keydown", e => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          verifyAdminToken(true);
-        }
-      });
-    }
-    panel.querySelector("#bm-ed-toggle-token-vis")?.addEventListener("click", () => {
-      state.showToken = !state.showToken;
-      if (tokenInput) {
-        tokenInput.type = state.showToken ? "text" : "password";
-      }
-      const visBtn = panel.querySelector("#bm-ed-toggle-token-vis");
-      if (visBtn) visBtn.textContent = state.showToken ? "🙈" : "👁";
-    });
-    panel.querySelector("#bm-ed-verify-token-btn")?.addEventListener("click", () => {
-      verifyAdminToken(true);
+    panel.querySelector("#bm-ed-logout")?.addEventListener("click", signOut);
+    panel.querySelector("#bm-ed-new-marker")?.addEventListener("click", () => {
+      startNewMarker(state.type);
+      update3DPreview();
+      renderLeftPanel();
     });
 
     // Tabs
@@ -1280,6 +1300,7 @@
         state.activeTab = btn.dataset.tab;
         update3DPreview();
         renderLeftPanel();
+        if (state.activeTab === "saved") refreshServerData();
       });
     });
 
@@ -1292,47 +1313,16 @@
       });
     });
 
-    // Preset set selector
-    panel.querySelector("#bm-ed-set-preset")?.addEventListener("change", e => {
-      const val = e.target.value;
-      if (val !== "__custom__") {
-        state.setId = val;
-        state.setCustomEdited = true;
-        const existing = state.existingMarkers?.[val];
-        state.setLabel = existing?.label || (val === "1" ? "SPAWN" : val === "2" ? "Bases" : val);
-        if (!state.markerIdCustomEdited) {
-          state.markerId = computeNextMarkerId(state.setId);
-        }
-        renderLeftPanel();
-      }
-    });
-
-    // Set ID, Set Label, Marker ID, Marker Label, Detail
-    panel.querySelector("#bm-ed-set-id")?.addEventListener("input", e => {
+    panel.querySelector("#bm-ed-set-id")?.addEventListener("change", e => {
       state.setId = e.target.value;
       state.setCustomEdited = true;
-      if (state.existingMarkers?.[state.setId]?.label) {
-        state.setLabel = state.existingMarkers[state.setId].label;
-        const slInput = panel.querySelector("#bm-ed-set-label");
-        if (slInput) slInput.value = state.setLabel;
-      }
-      if (!state.markerIdCustomEdited) {
-        state.markerId = computeNextMarkerId(state.setId);
-        const mIdInput = panel.querySelector("#bm-ed-marker-id");
-        if (mIdInput) mIdInput.value = state.markerId;
-      }
-      updateJsonPreviewBox();
+      state.setLabel = getSetLabel(state.setId);
+      renderLeftPanel();
     });
 
     panel.querySelector("#bm-ed-set-label")?.addEventListener("input", e => {
       state.setLabel = e.target.value;
       state.setCustomEdited = true;
-      updateJsonPreviewBox();
-    });
-
-    panel.querySelector("#bm-ed-marker-id")?.addEventListener("input", e => {
-      state.markerId = e.target.value;
-      state.markerIdCustomEdited = true;
       updateJsonPreviewBox();
     });
 
@@ -1461,6 +1451,10 @@
       update3DPreview();
       updateJsonPreviewBox();
     });
+    panel.querySelector("#bm-ed-poi-color")?.addEventListener("input", e => {
+      state.poiColor = e.target.value;
+      update3DPreview();
+    });
     panel.querySelectorAll("[data-icon-pick]").forEach(btn => {
       btn.addEventListener("click", () => {
         state.icon = btn.dataset.iconPick;
@@ -1533,6 +1527,7 @@
 
     panel.querySelectorAll("[data-edit-set]").forEach(btn => {
       btn.addEventListener("click", () => {
+        if (state.saving || state.markersMapId !== getActiveMapId()) return;
         const sId = btn.dataset.editSet;
         const mId = btn.dataset.editId;
         const sObj = state.existingMarkers?.[sId];
@@ -1542,13 +1537,22 @@
         state.setId = sId;
         state.setLabel = sObj?.label || sId;
         state.setCustomEdited = true;
-        state.markerId = mId;
-        state.markerIdCustomEdited = true;
+        state.editing = { id: mId, setId: sId, revision: mObj.claim?.revision, playerOwned: mObj.claim?.playerOwned };
+        state.draftMapId = state.markersMapId;
+        state.pendingCreate = null;
         state.type = mObj.type || "shape";
         state.label = mObj.label || mId;
         state.detail = mObj.detail || "";
+        state.poiColor = mObj.claim?.color || state.defaultColor;
         state.depthTest = !!mObj.depthTest;
         state.lineWidth = mObj.lineWidth ?? 2;
+        state.lineColorHex = state.defaultColor;
+        state.fillColorHex = state.defaultColor;
+        state.lineOpacity = 1;
+        state.fillOpacity = 0.35;
+        state.minDistance = mObj.minDistance ?? 0;
+        state.maxDistance = mObj.maxDistance ?? 10000000;
+        state.listed = mObj.listed ?? true;
         if (mObj.lineColor) {
           state.lineColorHex = rgbaObjToHex(mObj.lineColor);
           state.lineOpacity = mObj.lineColor.a ?? 1.0;
@@ -1644,7 +1648,7 @@
       BM.ObjectMarker.__bmEditorPatched = true;
       const origObjectClick = BM.ObjectMarker.prototype.onClick;
       BM.ObjectMarker.prototype.onClick = function (e) {
-        if (state.panelOpen && state.activeTab === "create" && state.pickingEnabled) {
+        if (state.role && !state.saving && state.panelOpen && state.activeTab === "create" && state.pickingEnabled) {
           return false;
         }
         return origObjectClick.call(this, e);
@@ -1652,7 +1656,7 @@
     }
     if (bm.popupMarker.cube) {
       bm.popupMarker.cube.onClick = () => {
-        if (state.panelOpen && state.activeTab === "create" && state.pickingEnabled) {
+        if (state.role && !state.saving && state.panelOpen && state.activeTab === "create" && state.pickingEnabled) {
           return false;
         }
         return true;
@@ -1686,16 +1690,23 @@
         hasY
       };
 
-      if (state.panelOpen && state.activeTab === "create" && state.pickingEnabled) {
+      if (state.role && state.panelOpen && state.activeTab === "create" && state.pickingEnabled) {
         addBlockPoint(clickedBlock);
       }
 
       decorateBlockPopup(clickedBlock);
     };
 
-    ensureLeftPanelExists();
-    refreshServerData();
-    console.info("[BlueMapWebMarkers] Marker Studio initialized (Admin Mode).");
+    bm.mapViewer.events?.addEventListener("bluemapMapChanged", () => {
+      refreshServerData();
+      update3DPreview();
+      renderLeftPanel();
+    });
+    openLeftPanel();
+    loadEditorSettings().then(() => {
+      if (state.editToken) return signIn("admin", true);
+      if (usersPage && state.session) return signIn("guest", true);
+    });
   }
 
   hookBlueMap();

@@ -5,6 +5,10 @@
 # Default map ID if none is specified in API requests
 default-map: "world"
 
+# Maximum horizontal area enclosed by a Shape or Extrude, in square blocks.
+# Use a positive integer. A 1000 by 1000 block square has an area of 1000000.
+max-region-area: 12000000
+
 # Default Marker Set IDs and Labels for different marker types
 default-sets:
   poi:
@@ -25,5 +29,5 @@ default-sets:
 protected-markers:
   - "world:1:1"
 
-# Optional edit passphrase (leave empty "" to allow editing without a passphrase)
+# Shared admin token. Leave empty to generate a token on startup.
 edit-token: ""
